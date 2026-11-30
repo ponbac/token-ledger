@@ -117,13 +117,10 @@ it.effect("uses live repository changes and refuses an unreadable history before
     for (const name of yield* fs.readDirectory(history))
       yield* fs.writeFileString(path.join(history, name), "damaged");
 
-    const unreadable = yield* ledger.syncPayload(request, client).pipe(Effect.result);
-    assert.isTrue(Result.isFailure(unreadable));
-
-    if (Result.isFailure(unreadable)) {
-      assert.strictEqual(unreadable.failure._tag, "RepositoryHistoryError");
-      assert.include(unreadable.failure.message, "repository history");
-    }
+    const unreadable = yield* ledger.syncPayload(request, client).pipe(Effect.flip);
+    assert.strictEqual(unreadable._tag, "@token-ledger/core/RepositoryHistoryError");
+    assert.isDefined(unreadable.cause);
+    assert.include(unreadable.message, "repository history");
 
     yield* fs.remove(history, { recursive: true });
     yield* fs.writeFileString(history, "not a directory");

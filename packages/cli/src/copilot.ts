@@ -1,3 +1,4 @@
+import { platformCause } from "@token-ledger/core/errors";
 import { Data, Effect, FileSystem, Match, Option, Path, Schema } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -5,9 +6,13 @@ import { type Membership, type Property, setProperties } from "./jsonc.ts";
 import { posixWord, powershellArguments, powershellString } from "./schedule.ts";
 
 /** Copilot's export cannot be enabled at all; partial failures are `ByHand` steps instead. */
-export class CopilotError extends Schema.TaggedError<CopilotError>()("CopilotError", {
-  message: Schema.String,
-}) {}
+export class CopilotError extends Schema.TaggedError<CopilotError>()(
+  "@token-ledger/cli/CopilotError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /** The variable whose file path switches on Copilot CLI's export. */
 const variable = "COPILOT_OTEL_FILE_EXPORTER_PATH";
@@ -32,7 +37,15 @@ const placed = Effect.fn("Copilot.placed")(function* (directory: string, file: s
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const resolved = (folder: string) => fs.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
+  const resolved = (folder: string) =>
+    fs.realPath(folder).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(folder)),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Using lexical path after realPath failure", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as(folder)),
+      ),
+    );
 
   const relative = path.relative(
     yield* resolved(directory),
@@ -254,7 +267,18 @@ const bashStartup = Effect.fn("Copilot.bashStartup")(function* (host: Host) {
   for (const name of [".bash_profile", ".bash_login", ".profile"]) {
     const file = path.join(host.home, name);
 
-    if (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false))) return file;
+    if (
+      yield* fs
+        .exists(file)
+        .pipe(
+          Effect.catchTag("PlatformError", (error) =>
+            Effect.logDebug("Startup file check failed", { reason: error.reason._tag }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        )
+    )
+      return file;
   }
 
   return path.join(host.home, ".bash_profile");
@@ -288,54 +312,58 @@ const startupSteps = Effect.fn("Copilot.startupSteps")(function* (host: Host, ta
     others: [],
   });
 
-  const startup = yield* Match.value(shell).pipe(
-    Match.when("zsh", () =>
-      Effect.succeedSome(
-        posix(
-          path.join(
-            Option.getOrElse(host.zshDirectory, () => host.home),
-            ".zshrc",
-          ),
+  let startup: Option.Option<Startup> = Option.none();
+
+  if (shell === "zsh") {
+    startup = Option.some(
+      posix(
+        path.join(
+          Option.getOrElse(host.zshDirectory, () => host.home),
+          ".zshrc",
         ),
       ),
-    ),
-    Match.when("bash", () => Effect.map(bashStartup(host), (file) => Option.some(posix(file)))),
-    Match.when("fish", () => {
-      const directory = path.join(
-        Option.getOrElse(host.configHome, () => path.join(host.home, ".config")),
-        "fish",
-      );
+    );
+  } else if (shell === "bash") {
+    startup = Option.some(posix(yield* bashStartup(host)));
+  } else if (shell === "fish") {
+    const directory = path.join(
+      Option.getOrElse(host.configHome, () => path.join(host.home, ".config")),
+      "fish",
+    );
 
-      const line = `set -gx ${variable} ${homeWord(path, host, target, fishWord)}`;
+    const line = `set -gx ${variable} ${homeWord(path, host, target, fishWord)}`;
+    const snippets = path.join(directory, "conf.d");
+    const file = path.join(snippets, "token-ledger-copilot.fish");
 
-      const snippets = path.join(directory, "conf.d");
-      const file = path.join(snippets, "token-ledger-copilot.fish");
+    // A file of its own in conf.d. Fish reads those in name order and then config.fish, so
+    // the person's own line in any of them either overrides this one or is overridden by it.
+    const names = yield* fs.readDirectory(snippets).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        Effect.succeed<ReadonlyArray<string>>([]),
+      ),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Could not list fish conf.d directory", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as<ReadonlyArray<string>>([])),
+      ),
+    );
 
-      // A file of its own in conf.d. Fish reads those in name order and then config.fish, so
-      // the person's own line in any of them either overrides this one or is overridden by it.
-      return fs.readDirectory(snippets).pipe(
-        Effect.orElseSucceed((): ReadonlyArray<string> => []),
-        Effect.map((names) =>
-          Option.some<Startup>({
-            file,
-            line,
-            satisfies: (text) => text.trim() === line,
-            others: [
-              ...names
-                .toSorted((a, b) => a.localeCompare(b))
-                .flatMap((name) =>
-                  name.endsWith(".fish") && path.join(snippets, name) !== file
-                    ? [path.join(snippets, name)]
-                    : [],
-                ),
-              path.join(directory, "config.fish"),
-            ],
-          }),
-        ),
-      );
-    }),
-    Match.orElse(() => Effect.succeed(Option.none<Startup>())),
-  );
+    startup = Option.some<Startup>({
+      file,
+      line,
+      satisfies: (text) => text.trim() === line,
+      others: [
+        ...names
+          .toSorted((a, b) => a.localeCompare(b))
+          .flatMap((name) =>
+            name.endsWith(".fish") && path.join(snippets, name) !== file
+              ? [path.join(snippets, name)]
+              : [],
+          ),
+        path.join(directory, "config.fish"),
+      ],
+    });
+  }
 
   if (Option.isNone(startup))
     return [
@@ -429,7 +457,11 @@ const userVariableSteps = Effect.fn("Copilot.userVariableSteps")(function* (targ
     .pipe(
       Effect.map((output) => /^value=([A-Za-z0-9+/=]*)\s*$/.exec(output)?.[1]),
       Effect.map(Option.fromUndefinedOr),
-      Effect.orElseSucceed(() => Option.none<string>()),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("PowerShell user env read failed", { reason: error.reason._tag }).pipe(
+          Effect.as(Option.none<string>()),
+        ),
+      ),
       Effect.map(Option.map((encoded) => Buffer.from(encoded, "base64").toString("utf8"))),
     );
 
@@ -488,7 +520,12 @@ const installedVersion = Effect.fn("Copilot.installedVersion")(function* (host: 
       Effect.timeoutOption("5 seconds"),
       Effect.map(Option.flatMap((lines) => Option.fromUndefinedOr(lines[0]))),
       Effect.map(Option.filter((line) => /^\d+\.\d+\.\d+$/.test(line))),
-      Effect.orElseSucceed(() => Option.none<string>()),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none<string>())),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("VS Code version probe failed", { reason: error.reason._tag }).pipe(
+          Effect.as(Option.none<string>()),
+        ),
+      ),
     );
 
     if (Option.isSome(version)) return version;
@@ -556,7 +593,16 @@ const settingsSteps = Effect.fn("Copilot.settingsSteps")(function* (host: Host, 
     const user = path.join(root, build.folder, "User");
     const file = path.join(user, "settings.json");
 
-    if (!(yield* fs.exists(user).pipe(Effect.orElseSucceed(() => false)))) continue;
+    if (
+      !(yield* fs.exists(user).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          Effect.logDebug("VS Code User directory check failed", {
+            reason: error.reason._tag,
+          }).pipe(Effect.as(false)),
+        ),
+      ))
+    )
+      continue;
 
     const original = yield* readOptional(file).pipe(Effect.option);
 
@@ -653,7 +699,14 @@ export const plan = Effect.fn("Copilot.plan")(function* (host: Host, wanted: Ena
 
   const existing = yield* fs.stat(directory).pipe(
     Effect.map((info) => Option.some(info.type)),
-    Effect.orElseSucceed(() => Option.none<FileSystem.File.Type>()),
+    Effect.catchReason("PlatformError", "NotFound", () =>
+      Effect.succeed(Option.none<FileSystem.File.Type>()),
+    ),
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.logDebug("Could not stat Copilot export directory", {
+        reason: error.reason._tag,
+      }).pipe(Effect.as(Option.none<FileSystem.File.Type>())),
+    ),
   );
 
   if (Option.isSome(existing) && existing.value !== "Directory")
@@ -672,7 +725,12 @@ export const plan = Effect.fn("Copilot.plan")(function* (host: Host, wanted: Ena
     // An export's name taken by a folder, as `mkdir -p` on the whole path leaves it.
     const folder = yield* fs.stat(entry).pipe(
       Effect.map((info) => entry !== directory && info.type === "Directory"),
-      Effect.orElseSucceed(() => false),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Could not stat Copilot export entry", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as(false)),
+      ),
     );
 
     if (folder)
@@ -683,7 +741,11 @@ export const plan = Effect.fn("Copilot.plan")(function* (host: Host, wanted: Ena
     const locked = yield* fs.access(entry, { writable: true }).pipe(
       Effect.as(false),
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
-      Effect.orElseSucceed(() => true),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Copilot export path not writable", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as(true)),
+      ),
     );
 
     if (locked)
@@ -796,14 +858,14 @@ const replaceFile = Effect.fn("Copilot.replaceFile")(function* (file: string, co
     const target = yield* fs.realPath(file).pipe(
       Effect.catchReason("PlatformError", "NotFound", () =>
         // A link to a file that is not there yet would be replaced by the file itself.
-        Effect.matchEffect(fs.readLink(file), {
-          onFailure: () => Effect.succeed(file),
-          onSuccess: (destination) =>
-            Effect.fail(
-              new CopilotError({
-                message: `${file} is a link to ${destination}, which does not exist, so it was left alone.`,
-              }),
-            ),
+        Effect.gen(function* () {
+          const link = yield* fs.readLink(file).pipe(Effect.option);
+
+          if (Option.isNone(link)) return file;
+
+          return yield* new CopilotError({
+            message: `${file} is a link to ${link.value}, which does not exist, so it was left alone.`,
+          });
         }),
       ),
     );
@@ -857,7 +919,13 @@ export const perform = Effect.fn("Copilot.perform")(function* (steps: ReadonlyAr
         MakeDirectory: ({ directory }) =>
           fs.makeDirectory(directory, { recursive: true }).pipe(
             Effect.as(done),
-            Effect.mapError(() => new CopilotError({ message: `Cannot create ${directory}.` })),
+            Effect.mapError(
+              (error) =>
+                new CopilotError({
+                  message: `Cannot create ${directory}.`,
+                  cause: platformCause("Copilot.perform.makeDirectory", error),
+                }),
+            ),
           ),
         Write: ({ file, contents, original }) =>
           Effect.gen(function* () {
@@ -869,8 +937,13 @@ export const perform = Effect.fn("Copilot.perform")(function* (steps: ReadonlyAr
 
             return done;
           }).pipe(
-            Effect.catchTag("CopilotError", ({ message }) => Effect.succeed(failed(message))),
-            Effect.orElseSucceed(() => failed(`Cannot write ${file}.`)),
+            Effect.catchTags({
+              "@token-ledger/cli/CopilotError": ({ message }) => Effect.succeed(failed(message)),
+              PlatformError: (error) =>
+                Effect.logDebug("Failed to write file during copilot enable", {
+                  reason: error.reason._tag,
+                }).pipe(Effect.as(failed(`Cannot write ${file}.`))),
+            }),
           ),
         Run: ({ program, args }) =>
           spawner
@@ -885,7 +958,12 @@ export const perform = Effect.fn("Copilot.perform")(function* (steps: ReadonlyAr
               Effect.map((code) =>
                 code === 0 ? done : failed(`${program} could not ${summary}.`),
               ),
-              Effect.orElseSucceed(() => failed(`Cannot run ${program}.`)),
+              Effect.catchTag("PlatformError", (error) =>
+                Effect.logDebug("Failed to run command during copilot enable", {
+                  program,
+                  reason: error.reason._tag,
+                }).pipe(Effect.as(failed(`Cannot run ${program}.`))),
+              ),
             ),
       }),
     );

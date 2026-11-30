@@ -289,7 +289,8 @@ await test("npm artifact installs offline and exports reports with correct cover
     const invalid = run([]);
 
     assert.equal(invalid.status, 1);
-    assert.match(invalid.stderr + invalid.stdout, /Cannot read or decode configuration/);
+    assert.equal(invalid.stdout, "");
+    assert.match(invalid.stderr, /Cannot read or decode configuration/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -950,7 +951,18 @@ await test("sync reprices stored usage before its window once per pricing basis,
       /Could not ask the server what to reprice: The server does not offer repricing/,
     );
 
-    for (const output of [first, second, dryRun, refused, retried, older]) {
+    // Opt-in debug logs route to stderr without polluting stdout.
+    discoveryStatus = 200;
+    writeFileSync(join(directory, "config/token-ledger/repricing.json"), "{corrupt");
+
+    const debugged = await run(["--log-level", "debug"]);
+
+    assert.equal(debugged.status, 0, debugged.stderr);
+    assert.match(debugged.stderr, /Ignoring unreadable repricing\.json/);
+    assert.match(debugged.stdout, /Synced/);
+    assert.doesNotMatch(debugged.stdout, /Ignoring unreadable repricing\.json|DEBUG/);
+
+    for (const output of [first, second, dryRun, refused, retried, older, debugged]) {
       assert.doesNotMatch(output.stdout + output.stderr, new RegExp(token));
       assert.doesNotMatch(output.stdout + output.stderr, new RegExp(directory));
     }

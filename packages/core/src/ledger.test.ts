@@ -2110,14 +2110,11 @@ describe("Ledger sync payloads through the public interface", () => {
         { ...input.pricing, source: "x".repeat(513) },
         { ...input.pricing, source: "private\0value" },
       ]) {
-        const result = yield* ledger.syncPayload({ ...input, pricing }, client).pipe(Effect.result);
-        assert.isTrue(Result.isFailure(result));
-
-        if (Result.isFailure(result)) {
-          assert.strictEqual(result.failure._tag, "InvalidRequest");
-          assert.notInclude(result.failure.message, pricing.source);
-          assert.notInclude(result.failure.message, "yesterday");
-        }
+        const failure = yield* ledger.syncPayload({ ...input, pricing }, client).pipe(Effect.flip);
+        assert.strictEqual(failure._tag, "@token-ledger/core/InvalidRequest");
+        assert.isDefined(failure.cause);
+        assert.notInclude(failure.message, pricing.source);
+        assert.notInclude(failure.message, "yesterday");
       }
     }).pipe(Effect.provide(runtime)),
   );

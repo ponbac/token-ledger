@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { addDays } from "@token-ledger/core/calendar";
+import { platformCause, safeCause, schemaCause } from "@token-ledger/core/errors";
 import { Ledger } from "@token-ledger/core/ledger";
 import {
   Configuration,
@@ -16,17 +17,20 @@ import { configuredPricing, loadPrices } from "@token-ledger/core/pricing";
 import { opencodeDatabaseName } from "@token-ledger/core/providers/opencode-db";
 import { SyncPayload } from "@token-ledger/core/sync";
 import {
+  Cause,
   Config,
   Console,
   DateTime,
   Effect,
   FileSystem,
   Layer,
+  Logger,
   Match,
   Option,
   Path,
   Predicate,
   Result,
+  Runtime,
   Schema,
 } from "effect";
 import { Command, Flag, Prompt } from "effect/cli";
@@ -68,7 +72,10 @@ import {
 } from "./settings.ts";
 import { hasUploaded, upload } from "./upload.ts";
 
-class CliError extends Schema.TaggedError<CliError>()("CliError", { message: Schema.String }) {}
+class CliError extends Schema.TaggedError<CliError>()("@token-ledger/cli/CliError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Defect()),
+}) {}
 
 const home = homedir();
 
@@ -78,10 +85,11 @@ const workingDirectory = process.cwd();
 const systemTimeZone = Effect.sync(() => Intl.DateTimeFormat().resolvedOptions().timeZone).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(Schema.TimeZoneNamedFromString)),
   Effect.mapError(
-    () =>
+    (error) =>
       new CliError({
         message:
           "Cannot determine the system time zone; pass --time-zone, such as --time-zone Europe/Stockholm.",
+        cause: schemaCause("CLI.systemTimeZone", error),
       }),
   ),
 );
@@ -171,9 +179,12 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
     configuration = yield* fs.readFileString(configFile).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Configuration))),
       Effect.mapError(
-        () =>
+        (error) =>
           new CliError({
             message: "Cannot read or decode configuration. See token-ledger config-example.",
+            cause: Predicate.isTagged(error, "PlatformError")
+              ? platformCause("CLI.readConfiguration", error)
+              : schemaCause("CLI.readConfiguration", error),
           }),
       ),
     );
@@ -352,7 +363,11 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
     pricing,
   }).pipe(
     Effect.mapError(
-      () => new CliError({ message: "Invalid usage inputs; --since must not follow --until." }),
+      (error) =>
+        new CliError({
+          message: "Invalid usage inputs; --since must not follow --until.",
+          cause: schemaCause("CLI.usageRequest", error),
+        }),
     ),
   );
 
@@ -619,7 +634,11 @@ const sync = Command.make(
     const still =
       !whole ||
       !(yield* hasUploaded(server.value, token.value, machine.id).pipe(
-        Effect.orElseSucceed(() => true),
+        Effect.catchTag("@token-ledger/cli/SyncUnreachable", (error) =>
+          Effect.logDebug("Assuming machine has uploaded after re-check failure", {
+            cause: error.cause,
+          }).pipe(Effect.as(true)),
+        ),
       ));
 
     let result = still
@@ -629,12 +648,10 @@ const sync = Command.make(
     // A history the server will not take must not keep this machine from ever syncing.
     if (
       whole &&
+      still &&
       Option.isSome(result) &&
       Result.isFailure(result.value.outcome) &&
-      Match.value(result.value.outcome.failure).pipe(
-        Match.tag("SyncRejected", () => still),
-        Match.orElse(() => false),
-      )
+      Predicate.isTagged(result.value.outcome.failure, "@token-ledger/cli/SyncRejected")
     )
       result = yield* usual(result.value.outcome.failure.message);
 
@@ -643,7 +660,7 @@ const sync = Command.make(
     if (
       Option.isSome(result) &&
       Result.isFailure(result.value.outcome) &&
-      Predicate.isTagged(result.value.outcome.failure, "SyncSuperseded")
+      Predicate.isTagged(result.value.outcome.failure, "@token-ledger/cli/SyncSuperseded")
     ) {
       const { since } = result.value.sent;
 
@@ -667,11 +684,11 @@ const sync = Command.make(
       yield* Console.error(outcome.failure.message);
 
       process.exitCode = Match.value(outcome.failure).pipe(
-        Match.tag("SyncUnreachable", () => 3),
-        Match.tag("SyncUnauthorized", () => 4),
-        Match.tag("SyncUnsupportedVersion", () => 5),
-        Match.tag("SyncRejected", () => 6),
-        Match.tag("SyncSuperseded", () => 7),
+        Match.tag("@token-ledger/cli/SyncUnreachable", () => 3),
+        Match.tag("@token-ledger/cli/SyncUnauthorized", () => 4),
+        Match.tag("@token-ledger/cli/SyncUnsupportedVersion", () => 5),
+        Match.tag("@token-ledger/cli/SyncRejected", () => 6),
+        Match.tag("@token-ledger/cli/SyncSuperseded", () => 7),
         Match.exhaustive,
       );
 
@@ -710,9 +727,10 @@ const sync = Command.make(
 const interactive = <A>(prompt: Prompt.Prompt<A>) =>
   Prompt.run(prompt).pipe(
     Effect.mapError(
-      () =>
+      (error) =>
         new CliError({
           message: "Nothing was saved. Without a terminal, pass --server and set TOKI_API_TOKEN.",
+          cause: safeCause({ operation: "CLI.interactive", kind: error._tag }),
         }),
     ),
   );
@@ -733,7 +751,11 @@ const login = Command.make(
     // An unreadable sync.json is what login replaces, so it only loses the suggested server.
     const suggestion = yield* loadSyncSettings(directory).pipe(
       Effect.map((saved) => saved.server?.href ?? ""),
-      Effect.orElseSucceed(() => ""),
+      Effect.catchTag("@token-ledger/cli/SettingsError", (error) =>
+        Effect.logDebug("Ignoring unreadable sync.json for login prompt default", {
+          cause: error.cause,
+        }).pipe(Effect.as("")),
+      ),
     );
 
     const server = Option.isSome(flags.server)
@@ -817,7 +839,15 @@ const scheduleInstall = Command.make(
     // The job runs elsewhere and later; a config that is missing now would fail every run.
     if (
       Option.isSome(config) &&
-      !(yield* fs.exists(config.value).pipe(Effect.orElseSucceed(() => false)))
+      !(yield* fs
+        .exists(config.value)
+        .pipe(
+          Effect.catchTag("PlatformError", (error) =>
+            Effect.logDebug("Config existence check failed", { reason: error.reason._tag }).pipe(
+              Effect.as(false),
+            ),
+          ),
+        ))
     )
       return yield* new CliError({ message: `Cannot find the configuration ${config.value}.` });
 
@@ -984,7 +1014,11 @@ const copilotEnable = Command.make(
       // Leaving the question with Ctrl-C declines it.
       const agreed = yield* Prompt.run(
         Prompt.Confirm({ message: "Make these changes?", initial: true }),
-      ).pipe(Effect.orElseSucceed(() => false));
+      ).pipe(
+        Effect.catchTag("QuitError", () =>
+          Effect.logDebug("Confirmation prompt dismissed").pipe(Effect.as(false)),
+        ),
+      );
 
       if (!agreed) return yield* stop("Nothing was changed.");
     }
@@ -1030,6 +1064,7 @@ const example = Command.make("config-example", {}, () =>
 const MainLayer = Layer.mergeAll(
   Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer)),
   FetchHttpClient.layer,
+  Layer.succeed(Logger.LogToStderr, true),
 );
 
 Command.make("token-ledger").pipe(
@@ -1038,6 +1073,12 @@ Command.make("token-ledger").pipe(
   ),
   Command.withSubcommands([report, sync, login, schedule, copilot, example]),
   Command.run({ version: metadata.version }),
+  // Log unhandled failures inside MainLayer so Logger.LogToStderr applies to error output too.
+  Effect.tapCause((cause) => {
+    if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+
+    return Runtime.getErrorReported(Cause.squash(cause)) ? Effect.logError(cause) : Effect.void;
+  }),
   Effect.provide(MainLayer),
-  NodeRuntime.runMain,
+  NodeRuntime.runMain({ disableErrorReporting: true }),
 );

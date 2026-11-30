@@ -7,6 +7,7 @@ import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 import { Ledger } from "./ledger.ts";
 import { PriceBook, ReportRequest, type Source } from "./model.ts";
 import {
+  AntigravityDatabaseError,
   antigravityBlobChunkBytes,
   chunkedTempBlobReader,
   emptyAntigravityTrajectory,
@@ -1871,5 +1872,68 @@ describe("Antigravity usage through the Ledger", () => {
           assert.strictEqual(synced.buckets[0]?.hourStart, "2026-11-20T11:00:00.000Z");
         }
       }).pipe(Effect.provide(runtime)),
+  );
+
+  it.effect(
+    "carries allowlisted SQLite cause without exposing database-controlled table names",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "ag-redaction-" });
+        const dbPath = path.join(root, "corrupt.db");
+        const sentinel = "SENTINEL_DB_SECRET_TABLE_42";
+
+        const { DatabaseSync } = yield* Effect.promise(() => import("node:sqlite"));
+        const db = new DatabaseSync(dbPath);
+
+        try {
+          db.exec(`CREATE TABLE "${sentinel}" (id INTEGER);`);
+        } finally {
+          db.close();
+        }
+
+        // Corrupt the table DDL in place so SQLite's schema loader fails with a driver error
+        // naming the database-controlled table identifier.
+        const rawBytes = yield* fs.readFile(dbPath);
+        const target = new TextEncoder().encode(`CREATE TABLE "${sentinel}"`);
+        const replacement = new TextEncoder().encode(`CREATE XABLE "${sentinel}"`);
+
+        const matchIndex = rawBytes.findIndex((_, index) =>
+          target.every((byte, offset) => rawBytes[index + offset] === byte),
+        );
+
+        assert.isAtLeast(matchIndex, 0);
+
+        const corrupted = new Uint8Array(rawBytes);
+        corrupted.set(replacement, matchIndex);
+        yield* fs.writeFile(dbPath, corrupted);
+
+        // Confirm the raw SQLite driver error really exposes the sentinel before testing redaction.
+        const rawErrorMessage = yield* Effect.acquireUseRelease(
+          Effect.sync(() => new DatabaseSync(dbPath, { readOnly: true })),
+          (probe) =>
+            Effect.try({
+              try: () => probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all(),
+              catch: (error) => String(error),
+            }).pipe(Effect.flip),
+          (probe) => Effect.sync(() => probe.close()),
+        );
+
+        assert.include(rawErrorMessage, sentinel);
+
+        const failure = yield* readAntigravityDatabase(dbPath).pipe(Effect.flip);
+        assert.strictEqual(failure._tag, "@token-ledger/core/AntigravityDatabaseError");
+        assert.deepStrictEqual(failure.cause, {
+          operation: "Antigravity.readDatabase.setup",
+          kind: "SqliteError",
+          code: "ERR_SQLITE_ERROR",
+          errcode: 11,
+        });
+        assert.notInclude(
+          JSON.stringify(Schema.encodeSync(AntigravityDatabaseError)(failure)),
+          sentinel,
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

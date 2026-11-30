@@ -1,14 +1,19 @@
 import { homedir, userInfo } from "node:os";
 
+import { platformCause } from "@token-ledger/core/errors";
 import { Data, Effect, FileSystem, Match, Option, Path, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { configHome, scheduleSettled, settingsDirectory, settleSchedule } from "./settings.ts";
 
 /** The OS scheduler could not be used, or a value cannot be written safely into its job. */
-export class ScheduleError extends Schema.TaggedError<ScheduleError>()("ScheduleError", {
-  message: Schema.String,
-}) {}
+export class ScheduleError extends Schema.TaggedError<ScheduleError>()(
+  "@token-ledger/cli/ScheduleError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /** A daily local time, `HH:MM` on a 24-hour clock. */
 export const TimeOfDay = Schema.String.check(Schema.isPattern(/^(?:[01]\d|2[0-3]):[0-5]\d$/));
@@ -154,7 +159,15 @@ const readJob = (file: string) =>
     return (yield* fs.exists(file))
       ? Option.some(yield* fs.readFileString(file))
       : Option.none<string>();
-  }).pipe(Effect.mapError(() => new ScheduleError({ message: `Cannot read ${file}.` })));
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new ScheduleError({
+          message: `Cannot read ${file}.`,
+          cause: platformCause("Schedule.readJob", error),
+        }),
+    ),
+  );
 
 /** A once-a-day time read from a job, when it is one. */
 const dailyAt = (hour: string, minute: string) =>
@@ -589,7 +602,11 @@ export function taskScheduler(file: string): Scheduler {
           ),
           Effect.scoped,
           Effect.mapError(
-            () => new ScheduleError({ message: "Cannot ask Task Scheduler about the task." }),
+            (error) =>
+              new ScheduleError({
+                message: "Cannot ask Task Scheduler about the task.",
+                cause: platformCause("Schedule.taskScheduler.dailyJob", error),
+              }),
           ),
         );
 
@@ -627,21 +644,21 @@ export const hostScheduler = Effect.gen(function* () {
   const home = homedir();
 
   const units = Option.getOrElse(yield* configHome, () => path.join(home, ".config"));
+  const platform: NodeJS.Platform = process.platform;
 
-  return yield* Match.value(process.platform).pipe(
+  return yield* Match.value(platform).pipe(
     Match.when("linux", () => Effect.succeed(systemdTimer(path.join(units, "systemd", "user")))),
     Match.when("darwin", () => Effect.succeed(launchAgent(home, userInfo().uid))),
     Match.when("win32", () =>
-      Effect.map(settingsDirectory, (directory) =>
-        taskScheduler(path.join(directory, `${unit}.js`)),
+      settingsDirectory.pipe(
+        Effect.map((directory) => taskScheduler(path.join(directory, `${unit}.js`))),
       ),
     ),
-    Match.orElse((platform) =>
-      Effect.fail(
+    Match.orElse(
+      () =>
         new ScheduleError({
           message: `No scheduler is supported on ${platform}; schedule token-ledger sync yourself.`,
         }),
-      ),
     ),
   );
 });
@@ -675,12 +692,24 @@ export const perform = Effect.fn("Schedule.perform")(function* (actions: Readonl
       Write: ({ file, contents }) =>
         fs.makeDirectory(path.dirname(file), { recursive: true }).pipe(
           Effect.andThen(fs.writeFileString(file, contents)),
-          Effect.mapError(() => new ScheduleError({ message: `Cannot write ${file}.` })),
+          Effect.mapError(
+            (error) =>
+              new ScheduleError({
+                message: `Cannot write ${file}.`,
+                cause: platformCause("Schedule.perform.write", error),
+              }),
+          ),
         ),
       Remove: ({ file }) =>
-        fs
-          .remove(file, { force: true })
-          .pipe(Effect.mapError(() => new ScheduleError({ message: `Cannot remove ${file}.` }))),
+        fs.remove(file, { force: true }).pipe(
+          Effect.mapError(
+            (error) =>
+              new ScheduleError({
+                message: `Cannot remove ${file}.`,
+                cause: platformCause("Schedule.perform.remove", error),
+              }),
+          ),
+        ),
       Run: ({ program, args, outcome, hint, gone }) => {
         const output = outcome === "silent" || outcome === "absent" ? "ignore" : "inherit";
 
@@ -690,7 +719,11 @@ export const perform = Effect.fn("Schedule.perform")(function* (actions: Readonl
           )
           .pipe(
             Effect.mapError(
-              () => new ScheduleError({ message: `Cannot run ${program}. ${hint}`.trim() }),
+              (error) =>
+                new ScheduleError({
+                  message: `Cannot run ${program}. ${hint}`.trim(),
+                  cause: platformCause("Schedule.perform.run", error),
+                }),
             ),
           );
 
@@ -712,7 +745,12 @@ export const perform = Effect.fn("Schedule.perform")(function* (actions: Readonl
           Match.when("absent", () =>
             exit.pipe(
               Effect.map((code) => (gone.length === 0 ? code !== 0 : gone.includes(code))),
-              Effect.orElseSucceed(() => true),
+              Effect.catchTag("@token-ledger/cli/ScheduleError", (error) =>
+                Effect.logDebug("Scheduler absent probe could not run command", {
+                  program,
+                  cause: error.cause,
+                }).pipe(Effect.as(true)),
+              ),
               Effect.filterOrFail(
                 (confirmed) => confirmed,
                 () => new ScheduleError({ message: hint }),
@@ -738,7 +776,13 @@ export const perform = Effect.fn("Schedule.perform")(function* (actions: Readonl
             Effect.flatMap((handle) => handle.unref),
             Effect.scoped,
             Effect.asVoid,
-            Effect.mapError(() => new ScheduleError({ message: `Cannot run ${program}.` })),
+            Effect.mapError(
+              (error) =>
+                new ScheduleError({
+                  message: `Cannot run ${program}.`,
+                  cause: platformCause("Schedule.perform.launch", error),
+                }),
+            ),
           ),
     });
 });
