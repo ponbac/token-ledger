@@ -64,7 +64,7 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
 
       // A partial append fails only Copilot for this sync. If telemetry precedes its
       // complete hint, the next sync repairs the route by replacing the same window.
-      const hint = yield* Schema.decodeUnknownEffect(Hint)(line).pipe(
+      const hint = yield* Schema.decodeEffect(Hint)(line).pipe(
         Effect.mapError(
           () =>
             new BillingHintsError({

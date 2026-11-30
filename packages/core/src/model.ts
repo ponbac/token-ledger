@@ -250,8 +250,8 @@ export const ReportRow = Schema.Struct({
   pricePerMillion: Schema.NullOr(Rates),
   tokens: Tokens,
   records: Schema.Natural,
-  estimatedCostUsd: Schema.NullOr(Schema.Number),
-  pricedCostUsd: Schema.Number,
+  estimatedCostUsd: Schema.NullOr(Schema.Finite),
+  pricedCostUsd: Schema.Finite,
   unpricedRecords: Schema.Natural,
 });
 

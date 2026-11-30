@@ -51,7 +51,7 @@ const decodeMachine = Schema.decodeUnknownSync(Schema.fromJsonString(SyncMachine
 
 const decodeReprice = Schema.decodeUnknownSync(Schema.fromJsonString(RepricePayload));
 
-const decodeAddress = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Number }));
+const decodeAddress = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Finite }));
 
 const decodeSettings = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ server: Schema.String, token: Schema.String })),

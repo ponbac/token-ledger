@@ -19,7 +19,7 @@ export class SyncUnreachable extends Schema.TaggedError<SyncUnreachable>()("Sync
 
 /** The server refused the API token (401) or this machine for this user (403). */
 export class SyncUnauthorized extends Schema.TaggedError<SyncUnauthorized>()("SyncUnauthorized", {
-  status: Schema.Number,
+  status: Schema.Finite,
   message: Schema.String,
 }) {}
 
@@ -39,7 +39,7 @@ export class SyncSuperseded extends Schema.TaggedError<SyncSuperseded>()("SyncSu
 
 /** The server rejected the payload or failed to store it. */
 export class SyncRejected extends Schema.TaggedError<SyncRejected>()("SyncRejected", {
-  status: Schema.Number,
+  status: Schema.Finite,
   message: Schema.String,
 }) {}
 
@@ -47,7 +47,7 @@ const Acknowledgement = Schema.Struct({ storedBuckets: Schema.Natural });
 
 /** toki2's list of the caller's machines; the fields beside `machines` tell it from a stand-in. */
 const MachineList = Schema.Struct({
-  staleAfterDays: Schema.Number,
+  staleAfterDays: Schema.Finite,
   from: Schema.String,
   to: Schema.String,
   machines: Schema.Array(Schema.Struct({ machineId: Schema.String.check(Schema.isUUID()) })),
@@ -226,7 +226,7 @@ export class RepricingUnavailable extends Schema.TaggedError<RepricingUnavailabl
  * as a server without repricing does (404). Sending it again in this run cannot succeed.
  */
 export class RepricingRefused extends Schema.TaggedError<RepricingRefused>()("RepricingRefused", {
-  status: Schema.Number,
+  status: Schema.Finite,
   message: Schema.String,
 }) {}
 

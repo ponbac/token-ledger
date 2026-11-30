@@ -152,7 +152,7 @@ export class Ledger extends Context.Service<
       const path = yield* Path.Path;
 
       const decode = Effect.fn("Ledger.decode")(function* (input: ReportRequest) {
-        const request = yield* Schema.decodeUnknownEffect(ReportRequest)(input).pipe(
+        const request = yield* Schema.decodeEffect(ReportRequest)(input).pipe(
           Effect.mapError(
             () =>
               new InvalidRequest({
@@ -632,7 +632,7 @@ export class Ledger extends Context.Service<
           onWarning,
         );
 
-        return UsageReport.make({
+        return yield* UsageReport.makeEffect({
           version: 2,
           since: request.since,
           until: request.until,
@@ -648,7 +648,14 @@ export class Ledger extends Context.Service<
               a.model.localeCompare(b.model),
           ),
           coverage,
-        });
+        }).pipe(
+          Effect.mapError(
+            () =>
+              new InvalidRequest({
+                message: "Report data must satisfy the usage report contract.",
+              }),
+          ),
+        );
       });
 
       const payloadFrom = Effect.fn("Ledger.payloadFrom")(function* (
@@ -659,7 +666,7 @@ export class Ledger extends Context.Service<
       ) {
         const request = yield* decode(input);
 
-        const client = yield* Schema.decodeUnknownEffect(SyncClient)(clientInput).pipe(
+        const client = yield* Schema.decodeEffect(SyncClient)(clientInput).pipe(
           Effect.mapError(
             () =>
               new InvalidRequest({
@@ -716,8 +723,8 @@ export class Ledger extends Context.Service<
           clientVersion: client.version,
           timeZone: request.timeZone.id,
           window: {
-            start: new Date(window.start).toISOString(),
-            end: new Date(window.end).toISOString(),
+            start: DateTime.formatIso(DateTime.makeUnsafe(window.start)),
+            end: DateTime.formatIso(DateTime.makeUnsafe(window.end)),
           },
           currency: "USD",
           costBasis: "api-equivalent",
@@ -726,7 +733,7 @@ export class Ledger extends Context.Service<
           buckets: uploadedBuckets,
           coverage: summary,
           providerHints: hints.finish().filter((hint) => replaced.has(hint.provider)),
-          snapshotAt: new Date(snapshotAt).toISOString(),
+          snapshotAt: DateTime.formatIso(DateTime.makeUnsafe(snapshotAt)),
         }).pipe(
           Effect.mapError(
             () =>

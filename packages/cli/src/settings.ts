@@ -93,7 +93,11 @@ export const loadMachine = Effect.fn("Settings.loadMachine")(function* (director
 
     const temporary = path.join(temporaryDirectory, "machine.json");
 
-    yield* fs.writeFileString(temporary, `${JSON.stringify(machine, null, 2)}\n`, {
+    const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(SyncMachine, { space: 2 }))(
+      machine,
+    );
+
+    yield* fs.writeFileString(temporary, `${serialized}\n`, {
       flag: "wx",
       mode: 0o600,
     });
@@ -140,14 +144,16 @@ export const saveSyncSettings = Effect.fn("Settings.saveSync")(function* (
   const file = path.join(directory, "sync.json");
 
   yield* Effect.gen(function* () {
-    const settings = yield* Schema.encodeEffect(SyncSettings)({ server, token });
+    const serialized = yield* Schema.encodeEffect(
+      Schema.fromJsonString(SyncSettings, { space: 2 }),
+    )({ server, token });
 
     yield* fs.makeDirectory(directory, { recursive: true });
 
     const temporaryDirectory = yield* fs.makeTempDirectoryScoped({ directory, prefix: ".sync-" });
     const temporary = path.join(temporaryDirectory, "sync.json");
 
-    yield* fs.writeFileString(temporary, `${JSON.stringify(settings, null, 2)}\n`, {
+    yield* fs.writeFileString(temporary, `${serialized}\n`, {
       flag: "wx",
       mode: 0o600,
     });
@@ -211,7 +217,10 @@ export const saveRepricing = Effect.fn("Settings.saveRepricing")(function* (
   const file = path.join(directory, "repricing.json");
 
   yield* Effect.gen(function* () {
-    const repricing = yield* Schema.encodeEffect(Repricing)({ version: 1, completed });
+    const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(Repricing, { space: 2 }))({
+      version: 1,
+      completed,
+    });
 
     yield* fs.makeDirectory(directory, { recursive: true });
 
@@ -222,7 +231,7 @@ export const saveRepricing = Effect.fn("Settings.saveRepricing")(function* (
 
     const temporary = path.join(temporaryDirectory, "repricing.json");
 
-    yield* fs.writeFileString(temporary, `${JSON.stringify(repricing, null, 2)}\n`, { flag: "wx" });
+    yield* fs.writeFileString(temporary, `${serialized}\n`, { flag: "wx" });
     yield* fs.rename(temporary, file);
   }).pipe(
     Effect.scoped,
@@ -257,13 +266,14 @@ export const settleSchedule = Effect.fn("Settings.settleSchedule")(function* (di
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  yield* fs.makeDirectory(directory, { recursive: true }).pipe(
-    Effect.andThen(
-      fs.writeFileString(
-        path.join(directory, "schedule.json"),
-        `${JSON.stringify({ version: 1 }, null, 2)}\n`,
-      ),
-    ),
+  yield* Effect.gen(function* () {
+    const serialized = yield* Schema.encodeEffect(
+      Schema.fromJsonString(ScheduleSettings, { space: 2 }),
+    )({ version: 1 });
+
+    yield* fs.makeDirectory(directory, { recursive: true });
+    yield* fs.writeFileString(path.join(directory, "schedule.json"), `${serialized}\n`);
+  }).pipe(
     Effect.mapError(
       () => new SettingsError({ message: "Cannot save schedule.json in the settings directory." }),
     ),

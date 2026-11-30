@@ -1,6 +1,16 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe as suite, it } from "@effect/vitest";
-import { Effect, FileSystem, Option, Path, PlatformError, Result, Sink, Stream } from "effect";
+import {
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  PlatformError,
+  Redacted,
+  Result,
+  Sink,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
@@ -29,7 +39,10 @@ function processes(output: (line: string) => string | null) {
 
   const spawner = ChildProcessSpawner.make((command) => {
     const line = ChildProcess.isStandardCommand(command)
-      ? [command.command, ...command.args].join(" ")
+      ? [
+          command.command,
+          ...command.args.map((arg) => (Redacted.isRedacted(arg) ? "<redacted>" : arg)),
+        ].join(" ")
       : "pipeline";
 
     lines.push(line);

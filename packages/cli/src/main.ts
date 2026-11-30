@@ -14,13 +14,14 @@ import {
 } from "@token-ledger/core/model";
 import { configuredPricing, loadPrices } from "@token-ledger/core/pricing";
 import { opencodeDatabaseName } from "@token-ledger/core/providers/opencode-db";
-import type { SyncPayload } from "@token-ledger/core/sync";
+import { SyncPayload } from "@token-ledger/core/sync";
 import {
   Config,
   Console,
   DateTime,
   Effect,
   FileSystem,
+  Layer,
   Match,
   Option,
   Path,
@@ -551,7 +552,11 @@ const sync = Command.make(
       );
 
     if (flags.dryRun) {
-      yield* Console.log(JSON.stringify(first.payload, null, 2));
+      const serialized = yield* Schema.encodeEffect(
+        Schema.fromJsonString(SyncPayload, { space: 2 }),
+      )(first.payload).pipe(Effect.orDie);
+
+      yield* Console.log(serialized);
 
       const unpriced = unpricedModels(first.payload.buckets);
 
@@ -586,7 +591,7 @@ const sync = Command.make(
 
     if (flags.strict && incomplete) return yield* refused;
 
-    if (Result.isFailure(saved)) return yield* Effect.fail(saved.failure);
+    if (Result.isFailure(saved)) return yield* saved.failure;
 
     if (Option.isNone(server) || Option.isNone(token))
       return yield* new CliError({
@@ -738,7 +743,7 @@ const login = Command.make(
             message: "toki2 server URL",
             default: suggestion,
             validate: (value) =>
-              Schema.decodeUnknownEffect(ServerUrl)(value).pipe(
+              Schema.decodeEffect(ServerUrl)(value).pipe(
                 Effect.as(value),
                 Effect.mapError(() => "Enter an https:// URL, or http:// on localhost."),
               ),
@@ -1022,14 +1027,17 @@ const example = Command.make("config-example", {}, () =>
   ),
 ).pipe(Command.withDescription("Print an example configuration to customize"));
 
+const MainLayer = Layer.mergeAll(
+  Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+  FetchHttpClient.layer,
+);
+
 Command.make("token-ledger").pipe(
   Command.withDescription(
     "Local token accounting across coding agents. API estimates, not subscription bills.",
   ),
   Command.withSubcommands([report, sync, login, schedule, copilot, example]),
   Command.run({ version: metadata.version }),
-  Effect.provide(Ledger.layer),
-  Effect.provide(NodeServices.layer),
-  Effect.provide(FetchHttpClient.layer),
+  Effect.provide(MainLayer),
   NodeRuntime.runMain,
 );

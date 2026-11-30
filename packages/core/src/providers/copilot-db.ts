@@ -64,10 +64,7 @@ export const copilotDatabaseLines = Effect.fn("Copilot.readDatabase")(function* 
           Object.entries(row.attributes_json).map(([key, value]) => [
             key,
             key.startsWith("gen_ai.usage.")
-              ? Option.getOrElse(
-                  Schema.decodeUnknownOption(Schema.NumberFromString)(value),
-                  () => value,
-                )
+              ? Option.getOrElse(Schema.decodeOption(Schema.FiniteFromString)(value), () => value)
               : value,
           ]),
         ),

@@ -1,0 +1,195 @@
+{
+  "$schema": "./node_modules/@effect/tsgo/oxlint-schema.json",
+  "extends": [
+    "./node_modules/@effect/tsgo/oxlint-presets/strict.json",
+    "./node_modules/@effect/tsgo/oxlint-presets/effect-native.json",
+  ],
+  "plugins": ["typescript", "unicorn", "oxc", "import", "promise", "node", "vitest", "effecttsgo"],
+  "jsPlugins": [
+    "./scripts/lint/oxlint/anti-slop/index.ts",
+    "./scripts/lint/oxlint/anti-slop/effect/index.ts",
+  ],
+  "env": {
+    "node": true,
+  },
+  "options": {
+    "reportUnusedDisableDirectives": "error",
+    "typeAware": true,
+  },
+  "categories": {
+    "correctness": "error",
+  },
+  "ignorePatterns": [
+    ".reference/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "coverage/**",
+    "scripts/lint/oxlint/anti-slop/**",
+  ],
+  "rules": {
+    // --- Effect-native preset rules raised from warn to error (zero warnings in CI).
+    "effecttsgo/abort-controller-in-effect": "error",
+    "effecttsgo/async-function": "error",
+    "effecttsgo/crypto-random-uuid": "error",
+    "effecttsgo/crypto-random-uuid-in-effect": "error",
+    "effecttsgo/extends-native-error": "error",
+    "effecttsgo/global-console": "error",
+    "effecttsgo/global-console-in-effect": "error",
+    "effecttsgo/global-date-in-effect": "error",
+    "effecttsgo/global-fetch": "error",
+    "effecttsgo/global-fetch-in-effect": "error",
+    "effecttsgo/global-json-in-effect": "error",
+    "effecttsgo/global-random": "error",
+    "effecttsgo/global-random-in-effect": "error",
+    "effecttsgo/global-timers": "error",
+    "effecttsgo/global-timers-in-effect": "error",
+    "effecttsgo/instance-of-schema": "error",
+    "effecttsgo/new-promise": "error",
+    "effecttsgo/process-env": "error",
+    "effecttsgo/process-env-in-effect": "error",
+    "effecttsgo/promise-all-in-effect": "error",
+    "effecttsgo/promise-race-in-effect": "error",
+
+    // --- Effect rules explicitly disabled with reasons.
+    // Effect 4's CLI, HTTP, and process modules plus @effect/vitest are marked unstable; version bumps catch breakage.
+    "effecttsgo/unstable-api-usage": "off",
+    // TaggedError classes are already distinguished by their unique literal _tag; a brand symbol on each is noise.
+    "effecttsgo/schema-class-missing-brand": "off",
+    // Pure Date formatting/parsing outside Effect is deterministic; global-date-in-effect covers Effect code.
+    "effecttsgo/global-date": "off",
+    // Sync Schema decoders in pure provider parsers and scripts are intentional; schema-sync-in-effect covers Effect code.
+    "effecttsgo/schema-sync": "off",
+    // Local SQLite history reads (node:sqlite), hashing (node:crypto), and path/os helpers are intended Node/Bun APIs.
+    "effecttsgo/node-builtin-import": "off",
+    // Native array, record, and string methods are the repository's house style.
+    "effecttsgo/prefer-effect-array": "off",
+    "effecttsgo/prefer-effect-record": "off",
+    "effecttsgo/prefer-effect-string": "off",
+    // Exact JSON.stringify output feeds the pricing-basis SHA-256 digest, reprice byte-chunking, composite Map keys, and CLI JSON; untrusted decoding uses Schema.fromJsonString.
+    "effecttsgo/global-json": "off",
+
+    // --- Core ESLint / TypeScript / Unicorn / Import / Promise rules.
+    "eslint/array-callback-return": "error",
+    "eslint/default-case-last": "error",
+    "eslint/eqeqeq": ["error", "smart"],
+    "eslint/no-case-declarations": "error",
+    "eslint/no-fallthrough": "error",
+    "eslint/no-proto": "error",
+    "eslint/no-prototype-builtins": "error",
+    "eslint/no-redeclare": "error",
+    "eslint/no-script-url": "error",
+    "eslint/no-self-compare": "error",
+    "eslint/no-unused-vars": "error",
+    "eslint/radix": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/consistent-type-exports": "error",
+    "typescript/no-empty-object-type": [
+      "error",
+      {
+        "allowInterfaces": "with-single-extends",
+      },
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-redundant-type-constituents": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/prefer-literal-enum-member": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/triple-slash-reference": "error",
+    "oxc/no-const-enum": "error",
+    "import/no-duplicates": "error",
+    "import/no-cycle": "error",
+    "import/no-self-import": "error",
+    "promise/no-return-in-finally": "error",
+    // Effect workflows compose via Effect.gen and pipes rather than async/await promises.
+    "promise/prefer-await-to-then": "off",
+    "unicorn/no-array-reverse": "error",
+    "unicorn/no-array-sort": "error",
+    "unicorn/no-instanceof-array": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "anti-slop/no-array-filter-map": "error",
+    "anti-slop/no-reduce-accumulator-copy": "error",
+    "anti-slop/require-readable-spacing": "error",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-known-value-widening": "error",
+    "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-object-parameters": "error",
+    "anti-slop/no-reflect-apply": "error",
+    "anti-slop/no-reflect-get": "error",
+    "anti-slop/no-runtime-typeof": "error",
+    "anti-slop/no-shape-in-symbol-names": "error",
+    "anti-slop/no-unknown-parameters": "error",
+    "anti-slop/no-unknown-returns": "error",
+    "anti-slop/no-unknown-type-aliases": "error",
+    "anti-slop/no-unsafe-dictionary-type": "error",
+    "anti-slop/no-widen-then-assert": "error",
+    "anti-slop/require-safety-comment-for-type-assertion": "error",
+    "anti-slop-effect/no-manual-effect-error-tag": "error",
+    "anti-slop-effect/prefer-effect-match": "error",
+    "anti-slop-effect/no-manual-tag-comparison": "error",
+    "anti-slop-effect/no-manual-tagged-construction": "error",
+    "anti-slop-effect/no-service-constructor-imports": "error",
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "ts-pattern",
+            "message": "Use Effect Match for exhaustive matching across backend and frontend code.",
+          },
+        ],
+      },
+    ],
+    // @effect/vitest's it.effect wrapper is not recognized by vitest/no-standalone-expect.
+    "vitest/no-standalone-expect": "off",
+  },
+  "overrides": [
+    // Tests may use host globals, inline JSON fixtures, and sync decodes.
+    {
+      "files": ["**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/test-fixtures/**"],
+      "rules": {
+        // Test generators sometimes assert without yielding an Effect.
+        "eslint/require-yield": "off",
+        // Tests may use async callbacks (node:test) and host globals for fixtures and subprocesses.
+        "effecttsgo/async-function": "off",
+        "effecttsgo/crypto-random-uuid": "off",
+        "effecttsgo/global-console": "off",
+        "effecttsgo/global-date-in-effect": "off",
+        "effecttsgo/global-fetch": "off",
+        "effecttsgo/global-json-in-effect": "off",
+        "effecttsgo/global-random": "off",
+        "effecttsgo/global-timers": "off",
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/process-env": "off",
+        "effecttsgo/process-env-in-effect": "off",
+        "effecttsgo/schema-sync-in-effect": "off",
+      },
+    },
+    // Build, packaging, reference, and config scripts run as plain Node/Bun rather than Effect apps.
+    {
+      "files": ["scripts/**", "vitest.config.ts"],
+      "rules": {
+        "effecttsgo/async-function": "off",
+        "effecttsgo/crypto-random-uuid": "off",
+        "effecttsgo/global-console": "off",
+        "effecttsgo/global-fetch": "off",
+        "effecttsgo/global-random": "off",
+        "effecttsgo/global-timers": "off",
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/process-env": "off",
+      },
+    },
+    // TypeScript handles overload/companion declarations; eslint/no-redeclare false-positives on value+type pairs.
+    {
+      "files": ["**/*.ts", "**/*.tsx"],
+      "rules": {
+        "eslint/no-redeclare": "off",
+      },
+    },
+  ],
+}
