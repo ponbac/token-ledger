@@ -76,7 +76,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
 
       assert.equal(
         yield* resolveReferenceRepoRef(effectReference, rootDir, false),
-        "effect@4.0.0",
+        "effect@4.1.7",
       );
     }),
   );
@@ -197,7 +197,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
         "add",
         "--prefix=.repos/effect",
         "https://github.com/Effect-TS/effect.git",
-        "effect@4.0.0",
+        "effect@4.1.7",
         "--squash",
       ]);
 
@@ -232,7 +232,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
             "add",
             "--prefix=.repos/effect",
             "https://github.com/Effect-TS/effect.git",
-            "effect@4.0.0",
+            "effect@4.1.7",
             "--squash",
           ],
         },
@@ -287,7 +287,7 @@ it.layer(NodeServices.layer)("sync-reference-repos", (it) => {
       assert.equal(error.repoId, effectReference.id);
       assert.equal(error.action, "add");
       assert.equal(error.repository, effectReference.repository);
-      assert.equal(error.ref, "effect@4.0.0");
+      assert.equal(error.ref, "effect@4.1.7");
       assert.equal(error.rootDir, rootDir);
       assert.equal(error.argumentCount, commands[0]?.args.length);
       assert.equal(error.exitCode, 23);

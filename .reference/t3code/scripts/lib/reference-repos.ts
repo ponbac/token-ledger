@@ -15,7 +15,7 @@ export const referenceRepos: ReadonlyArray<ReferenceRepo> = [
     prefix: ".repos/effect",
     repository: "https://github.com/Effect-TS/effect.git",
     latestRef: "main",
-    pinnedRef: "effect@4.0.0",
+    pinnedRef: "effect@4.1.7",
     versionSourcePath: "pnpm-workspace.yaml",
     packageVersionPath: ["catalog", "effect"],
     versionTagPrefix: "effect@",
