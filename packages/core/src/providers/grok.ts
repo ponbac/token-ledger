@@ -10,10 +10,11 @@ const Counts = Schema.Struct({
 });
 
 const Turn = Schema.Struct({
+  // oxlint-disable-next-line effecttsgo/schema-number -- Unused outer JSON number may overflow when agentTimestampMs is present; finiteness is checked after precedence selection.
   timestamp: Schema.optionalKey(Schema.Number),
   params: Schema.Struct({
     sessionId: Schema.optionalKey(Schema.String),
-    _meta: Schema.optionalKey(Schema.Struct({ agentTimestampMs: Schema.Number })),
+    _meta: Schema.optionalKey(Schema.Struct({ agentTimestampMs: Schema.Finite })),
     update: Schema.Struct({
       sessionUpdate: Schema.Literal("turn_completed"),
       prompt_id: Schema.optionalKey(Schema.String),
@@ -25,6 +26,16 @@ const Turn = Schema.Struct({
   }),
 });
 
+const isTurnCompleted = Schema.is(
+  Schema.Struct({
+    params: Schema.Struct({
+      update: Schema.Struct({
+        sessionUpdate: Schema.Literal("turn_completed"),
+      }),
+    }),
+  }),
+);
+
 /** Reads completed Grok turns; absent project metadata can be supplied by a source override. */
 export function grokParser(file: string): TranscriptParser {
   return {
@@ -34,7 +45,8 @@ export function grokParser(file: string): TranscriptParser {
       if (raw === null) return malformed;
       const event = Option.getOrNull(Schema.decodeUnknownOption(Turn)(raw));
 
-      if (event === null) return line.includes('"turn_completed"') ? skipped : empty;
+      if (event === null)
+        return isTurnCompleted(raw) || line.includes('"turn_completed"') ? skipped : empty;
 
       const ms =
         event.params._meta?.agentTimestampMs ??

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { type CopilotRateCard, copilotPrice, copilotRates } from "./copilot-rates.ts";
@@ -20,7 +20,7 @@ import { antigravityRateModel } from "./providers/antigravity.ts";
 const ratesUrl =
   "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
-const PerToken = Schema.optionalKey(Schema.Number);
+const PerToken = Schema.optionalKey(Schema.Finite);
 
 /**
  * The LiteLLM fields Token Ledger reads, each by its exact name. Matching names by pattern would
@@ -281,7 +281,7 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
     return PriceBook.make({
       status: "fresh",
       source: ratesUrl,
-      fetchedAt: new Date(now).toISOString(),
+      fetchedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
       prices,
     });
   }).pipe(Effect.timeout("15 seconds"), Effect.option);
@@ -297,7 +297,8 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
       prefix: "prices-",
     });
 
-    yield* fs.writeFileString(temporary, JSON.stringify(book));
+    const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(PriceBook))(book);
+    yield* fs.writeFileString(temporary, serialized);
     yield* fs.rename(temporary, cachePath);
   }).pipe(Effect.scoped, Effect.option);
 
@@ -497,7 +498,7 @@ export function priceRecord(record: UsageRecord, vendor: PriceBook): RecordCost 
   const writeRate = rates.cacheWrite ?? 0;
   const oneHour = Math.min(record.cacheWrite1h ?? 0, cacheWrite);
 
-  const usd =
+  const raw =
     (atInput * rates.input +
       (input - atInput) * writeRate +
       cacheRead * (rates.cacheRead ?? 0) +
@@ -506,5 +507,14 @@ export function priceRecord(record: UsageRecord, vendor: PriceBook): RecordCost 
       output * rates.output) /
     1_000_000;
 
-  return { usd, base };
+  const usd = Number.isFinite(raw)
+    ? raw
+    : (atInput / 1_000_000) * rates.input +
+      ((input - atInput) / 1_000_000) * writeRate +
+      (cacheRead / 1_000_000) * (rates.cacheRead ?? 0) +
+      ((cacheWrite - oneHour) / 1_000_000) * writeRate +
+      (oneHour / 1_000_000) * (rates.cacheWrite1h ?? writeRate) +
+      (output / 1_000_000) * rates.output;
+
+  return { usd: Number.isFinite(usd) ? usd : null, base };
 }

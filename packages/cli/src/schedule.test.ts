@@ -10,6 +10,7 @@ import {
   Path,
   PlatformError,
   Predicate,
+  Redacted,
   Result,
   Schedule,
   Schema,
@@ -52,7 +53,10 @@ function scheduler(exit: (line: string) => number | null, output = "") {
 
   const spawner = ChildProcessSpawner.make((command) => {
     const line = ChildProcess.isStandardCommand(command)
-      ? [command.command, ...command.args].join(" ")
+      ? [
+          command.command,
+          ...command.args.map((arg) => (Redacted.isRedacted(arg) ? "<redacted>" : arg)),
+        ].join(" ")
       : "pipeline";
 
     lines.push(line);

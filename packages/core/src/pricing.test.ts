@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, FileSystem, Path, Schema } from "effect";
+import { Effect, FileSystem, Layer, Path, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import { CopilotRateCard, copilotRates } from "./copilot-rates.ts";
@@ -210,7 +210,7 @@ describe("vendor rates", () => {
       assert.isNull(priceRecord(request("unknown", tokens(1)), loaded).base);
       const unavailable = yield* loadPrices(path.join(root, "missing"), true);
       assert.strictEqual(unavailable.status, "unavailable");
-    }).pipe(Effect.provide(NodeServices.layer), Effect.provide(FetchHttpClient.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))),
   );
 
   it.effect("decodes tiers by exact field name and persists the snapshot", () =>
@@ -777,5 +777,26 @@ describe("pricing basis", () => {
 
     assert.notInclude(plain, "override");
     assert.include(configured, "override");
+  });
+
+  it("avoids intermediate overflow for extreme finite custom rates", () => {
+    const huge = PriceBook.make({
+      status: "custom",
+      fetchedAt: null,
+      source: "fixture",
+      prices: {
+        extreme: { input: 1e308, output: 0, cacheRead: null, cacheWrite: null },
+        maximum: { input: Number.MAX_VALUE, output: 0, cacheRead: null, cacheWrite: null },
+      },
+    });
+
+    const two = priceRecord(request("extreme", tokens(2)), huge).usd;
+    assert.isNotNull(two);
+    assert.isTrue(Number.isFinite(two) && Math.abs(two - 2e302) / 2e302 < 1e-15);
+    assert.strictEqual(
+      priceRecord(request("maximum", tokens(1_000_000)), huge).usd,
+      Number.MAX_VALUE,
+    );
+    assert.isNull(priceRecord(request("extreme", tokens(1e9)), huge).usd);
   });
 });

@@ -16,9 +16,9 @@ const decodeNames = Schema.decodeUnknownEffect(
 const decodeMetaRows = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
-      row_id: Schema.Number,
-      idx: Schema.Number,
-      byte_length: Schema.NullOr(Schema.Number),
+      row_id: Schema.Finite,
+      idx: Schema.Finite,
+      byte_length: Schema.NullOr(Schema.Finite),
     }),
   ),
 );
@@ -26,8 +26,8 @@ const decodeMetaRows = Schema.decodeUnknownEffect(
 const decodeTrajectoryRows = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
-      row_id: Schema.Number,
-      byte_length: Schema.NullOr(Schema.Number),
+      row_id: Schema.Finite,
+      byte_length: Schema.NullOr(Schema.Finite),
     }),
   ),
 );

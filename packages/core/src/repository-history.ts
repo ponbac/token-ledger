@@ -59,7 +59,7 @@ export const repositoryHistory = Effect.fn("RepositoryHistory.open")(function* (
       Effect.flatMap((text) =>
         text === null
           ? Effect.succeed(null)
-          : Schema.decodeUnknownEffect(Schema.fromJsonString(Entry))(text),
+          : Schema.decodeEffect(Schema.fromJsonString(Entry))(text),
       ),
       Effect.mapError(
         () =>
@@ -76,7 +76,7 @@ export const repositoryHistory = Effect.fn("RepositoryHistory.open")(function* (
   });
 
   const remember = (root: string, repository: string | null) => {
-    const entry = Schema.decodeUnknownOption(Entry)({ version: 1, repository });
+    const entry = Schema.decodeOption(Entry)({ version: 1, repository });
 
     if (directory !== undefined && Option.isSome(entry)) pending.set(filename(root), entry.value);
   };
@@ -88,7 +88,8 @@ export const repositoryHistory = Effect.fn("RepositoryHistory.open")(function* (
 
       for (const [key, entry] of pending) {
         const temporary = yield* fs.makeTempFileScoped({ directory, prefix: ".repository-" });
-        yield* fs.writeFileString(temporary, JSON.stringify(entry) + "\n");
+        const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(Entry))(entry);
+        yield* fs.writeFileString(temporary, `${serialized}\n`);
         yield* fs.chmod(temporary, 0o600);
         yield* fs.rename(temporary, path.join(directory, key));
       }

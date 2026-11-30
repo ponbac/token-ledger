@@ -229,6 +229,8 @@ const createDatabase = Effect.fn("Test.createAntigravityDb")(function* (
   return db;
 });
 
+const runtime = Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer));
+
 const priceBook = PriceBook.make({
   status: "fresh",
   fetchedAt: "2026-11-20T00:00:00.000Z",
@@ -697,7 +699,7 @@ describe("Antigravity usage through the Ledger", () => {
         assert.notInclude(serialized, "/deleted/worktree/toki2");
         assert.include(serialized, "github.com/example/toki2");
         assert.include(serialized, '"project":"unattributed"');
-      }).pipe(Effect.provide(Ledger.layer), Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(runtime)),
   );
 
   it.effect(
@@ -842,7 +844,7 @@ describe("Antigravity usage through the Ledger", () => {
           assert.deepStrictEqual(r10.buckets, []);
           assert.deepStrictEqual(r11.buckets, forwardSync.buckets);
         }
-      }).pipe(Effect.provide(Ledger.layer), Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(runtime)),
   );
 
   it.effect(
@@ -1586,7 +1588,7 @@ describe("Antigravity usage through the Ledger", () => {
 
         if (beforeIo !== null && afterIo !== null)
           assert.isBelow(afterIo - beforeIo, fullBlob.byteLength * 2.5);
-      }).pipe(Effect.provide(Ledger.layer), Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(runtime)),
   );
 
   it.effect(
@@ -1868,6 +1870,6 @@ describe("Antigravity usage through the Ledger", () => {
           assert.strictEqual(synced.buckets.length, 1);
           assert.strictEqual(synced.buckets[0]?.hourStart, "2026-11-20T11:00:00.000Z");
         }
-      }).pipe(Effect.provide(Ledger.layer), Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(runtime)),
   );
 });

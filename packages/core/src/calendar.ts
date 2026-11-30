@@ -5,12 +5,12 @@ import type { Day } from "./model.ts";
 const decodeCalendarParts = Schema.decodeUnknownSync(
   Schema.Struct({
     era: Schema.Literals(["BC", "AD"]),
-    year: Schema.NumberFromString,
-    month: Schema.NumberFromString,
-    day: Schema.NumberFromString,
-    hour: Schema.NumberFromString,
-    minute: Schema.NumberFromString,
-    second: Schema.NumberFromString,
+    year: Schema.FiniteFromString,
+    month: Schema.FiniteFromString,
+    day: Schema.FiniteFromString,
+    hour: Schema.FiniteFromString,
+    minute: Schema.FiniteFromString,
+    second: Schema.FiniteFromString,
   }),
 );
 

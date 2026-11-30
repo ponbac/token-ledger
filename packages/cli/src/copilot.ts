@@ -238,7 +238,7 @@ const readOptional = Effect.fn("Copilot.readOptional")(function* (file: string) 
   const fs = yield* FileSystem.FileSystem;
 
   return yield* fs.readFileString(file).pipe(
-    Effect.map(Option.some),
+    Effect.asSome,
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none<string>())),
   );
 });
@@ -290,13 +290,11 @@ const startupSteps = Effect.fn("Copilot.startupSteps")(function* (host: Host, ta
 
   const startup = yield* Match.value(shell).pipe(
     Match.when("zsh", () =>
-      Effect.succeed(
-        Option.some(
-          posix(
-            path.join(
-              Option.getOrElse(host.zshDirectory, () => host.home),
-              ".zshrc",
-            ),
+      Effect.succeedSome(
+        posix(
+          path.join(
+            Option.getOrElse(host.zshDirectory, () => host.home),
+            ".zshrc",
           ),
         ),
       ),

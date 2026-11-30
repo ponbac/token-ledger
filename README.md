@@ -1006,13 +1006,14 @@ bun run lint:fix
   `Ledger.report` returns data and typed failures, with no terminal rendering.
 - `packages/cli`: Effect CLI and process wiring. A later UI can run the same core
   through a local backend.
-- Effect and platform packages are pinned to stable `4.0.0`.
-- Oxlint `1.80.0` with type-aware checks, Oxfmt `0.66.0`, and all 18 generic plus
-  five Effect anti-slop policies gate CI, including test code, without exemptions.
-  TypeScript owns duplicate declaration checking for schema/type pairs.
+- Effect and platform packages are pinned to stable `4.1.7`.
+- Oxlint `1.95.0` patched by `@effect/tsgo` `0.74.1` (`strict` and `effect-native`
+  presets, `--deny-warnings`), Oxfmt `0.66.0`, and all 18 generic plus five Effect
+  anti-slop policies gate CI, including test code, without exemptions. TypeScript
+  owns duplicate declaration checking for schema/type pairs.
 - Vendored anti-slop rules are pinned to upstream `c44ef22`; `main` was verified at
   that revision on 2026-09-22. Provenance, local patches, and licenses live beside
-  the rules. The separate experimental Effect TSGo bridge is not installed.
+  the rules. `bun install` runs `prepare` to patch Oxlint with `@effect/tsgo`.
 
 ### Source references
 

@@ -2,17 +2,83 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import config from "../../.oxlintrc.json" with { type: "json" };
+import { Match, Schema } from "effect";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
+const configPath = join(root, ".oxlintrc.jsonc");
+
 const binary = join(root, "node_modules/.bin/oxlint");
 
-/** Run real Oxlint plugins against disposable synthetic source, without executing that source.
+const PrintedLevel = Schema.Literals(["allow", "warn", "deny"]);
+
+const PrintedSeverity = Schema.Union([
+  PrintedLevel,
+  Schema.TupleWithRest(Schema.Tuple([PrintedLevel]), [Schema.Unknown]),
+]);
+
+const RuleRecord = Schema.Record(Schema.String, PrintedSeverity);
+
+const PrintedConfig = Schema.Struct({
+  plugins: Schema.Array(Schema.String),
+  jsPlugins: Schema.Array(Schema.String),
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  options: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  categories: Schema.optionalKey(Schema.Record(Schema.String, PrintedLevel)),
+  rules: RuleRecord,
+  overrides: Schema.Array(
+    Schema.Struct({
+      files: Schema.Array(Schema.String),
+      rules: Schema.NullOr(RuleRecord),
+    }),
+  ),
+});
+
+const decodePrintedConfig = Schema.decodeUnknownSync(Schema.fromJsonString(PrintedConfig));
+
+const isPrintedLevel = Schema.is(PrintedLevel);
+
+/** @param {typeof PrintedSeverity.Type} value @returns {typeof PrintedLevel.Type} */
+function severityName(value) {
+  return isPrintedLevel(value) ? value : value[0];
+}
+
+/** @param {typeof PrintedLevel.Type} level */
+function mapLevel(level) {
+  return Match.value(level).pipe(
+    Match.when("allow", () => "off"),
+    Match.when("warn", () => "warn"),
+    Match.when("deny", () => "error"),
+    Match.exhaustive,
+  );
+}
+
+/** @param {typeof PrintedSeverity.Type} value */
+function toConfigSeverity(value) {
+  if (isPrintedLevel(value)) return mapLevel(value);
+
+  const [level, ...rest] = value;
+
+  return [mapLevel(level), ...rest];
+}
+
+const printed = spawnSync(binary, ["--config", configPath, "--print-config"], {
+  cwd: root,
+  encoding: "utf8",
+  timeout: 30_000,
+});
+
+assert.equal(printed.error, undefined);
+
+assert.equal(printed.status, 0, printed.stderr);
+
+const config = decodePrintedConfig(printed.stdout);
+
+/** Run real Oxlint JS plugins against disposable synthetic source, without executing that source.
  * @param {string} source
  * @param {string} [name]
  * @param {boolean} [aliasOnly]
@@ -24,20 +90,37 @@ function lint(source, name = "fixture.ts", aliasOnly = false) {
     const configuration = join(directory, "oxlint.json");
     const file = join(directory, name);
 
+    const jsOnlyRules = Object.fromEntries(
+      Object.entries(config.rules)
+        .filter(([rule]) => !rule.startsWith("effecttsgo/"))
+        .map(([rule, severity]) => [rule, toConfigSeverity(severity)]),
+    );
+
+    const jsOnlyOverrides = config.overrides.map((override) => ({
+      files: override.files,
+      rules: Object.fromEntries(
+        Object.entries(override.rules ?? {})
+          .filter(([rule]) => !rule.startsWith("effecttsgo/"))
+          .map(([rule, severity]) => [rule, toConfigSeverity(severity)]),
+      ),
+    }));
+
     writeFileSync(
       configuration,
       JSON.stringify({
-        ...config,
-        categories: aliasOnly ? { correctness: "off" } : config.categories,
+        plugins: config.plugins.filter((plugin) => plugin !== "effecttsgo"),
+        jsPlugins: config.jsPlugins.map((path) => join(root, path)),
+        env: config.env,
+        categories: aliasOnly ? { correctness: "off" } : { correctness: "error" },
         rules: aliasOnly
           ? {
               "anti-slop/no-object-parameters": "error",
               "anti-slop/no-unknown-returns": "error",
               "anti-slop/no-unknown-type-aliases": "error",
             }
-          : config.rules,
-        options: { ...config.options, typeAware: false },
-        jsPlugins: config.jsPlugins.map((path) => join(root, path)),
+          : jsOnlyRules,
+        overrides: jsOnlyOverrides,
+        options: { reportUnusedDisableDirectives: "error", typeAware: false },
       }),
     );
     writeFileSync(file, source);
@@ -67,13 +150,94 @@ await test("enables all 18 generic and five Effect rules", () => {
   assert.equal(generic.length, 18);
   assert.equal(effect.length, 5);
 
-  for (const [, severity] of [...generic, ...effect]) assert.equal(severity, "error");
+  for (const [, severity] of [...generic, ...effect]) assert.equal(severityName(severity), "deny");
 
   for (const override of config.overrides) {
-    for (const [rule, severity] of Object.entries(override.rules)) {
+    for (const [rule, severity] of Object.entries(override.rules ?? {})) {
       if (rule.startsWith("anti-slop/") || rule.startsWith("anti-slop-effect/"))
-        assert.equal(severity, "error", `${rule} must remain enabled in overrides`);
+        assert.equal(severityName(severity), "deny", `${rule} must remain enabled in overrides`);
     }
+  }
+});
+
+await test("leaves no effective category, rule, or override at warn in Oxlint's resolved config", () => {
+  const categoryWarnings = Object.entries(config.categories ?? {}).filter(
+    ([, level]) => level === "warn",
+  );
+
+  assert.deepEqual(categoryWarnings, [], "No category may be set to warn");
+
+  const ruleWarnings = Object.entries(config.rules).filter(
+    ([, severity]) => severityName(severity) === "warn",
+  );
+
+  assert.deepEqual(ruleWarnings, [], "Every effective rule must be explicitly error or off");
+
+  for (const override of config.overrides) {
+    const overrideWarnings = Object.entries(override.rules ?? {}).filter(
+      ([, severity]) => severityName(severity) === "warn",
+    );
+
+    assert.deepEqual(overrideWarnings, [], "Override rules must never be set to warn");
+  }
+});
+
+await test("patched oxlint enforces type-aware effecttsgo rules from .oxlintrc.jsonc", () => {
+  const directory = mkdtempSync(join(tmpdir(), "token-ledger-oxlint-effect-"));
+
+  try {
+    const file = join(directory, "fixture.ts");
+
+    writeFileSync(
+      join(directory, "tsconfig.json"),
+      JSON.stringify({
+        extends: join(root, "tsconfig.json"),
+        compilerOptions: {
+          typeRoots: [join(root, "node_modules/@types")],
+          paths: {
+            effect: [join(root, "node_modules/effect/dist/index.d.ts")],
+            "effect/*": [join(root, "node_modules/effect/dist/*")],
+          },
+        },
+        include: ["fixture.ts"],
+      }),
+    );
+
+    writeFileSync(
+      file,
+      [
+        'import { Effect } from "effect";',
+        "",
+        "export const now = Effect.gen(function* () {",
+        "  return new Date().toISOString();",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const binDirectory = join(root, "node_modules/.bin");
+
+    const result = spawnSync(
+      binary,
+      ["--config", configPath, "--deny-warnings", "--no-ignore", "--format", "unix", file],
+      {
+        cwd: directory,
+        env: {
+          ...process.env,
+          PATH: process.env["PATH"]
+            ? `${binDirectory}${delimiter}${process.env["PATH"]}`
+            : binDirectory,
+        },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout + result.stderr, /effecttsgo\(global-date-in-effect\)/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

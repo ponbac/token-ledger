@@ -148,16 +148,18 @@ it.effect("retains concurrent scans and does not reuse history for a repurposed 
       },
     ];
 
-    const initial = yield* Effect.all(
-      requests.map((request) => ledger.syncPayload(request, client)),
+    const initial = yield* Effect.forEach(
+      requests,
+      (request) => ledger.syncPayload(request, client),
       { concurrency: 2 },
     );
 
     yield* first.fs.remove(first.worktree, { recursive: true });
     yield* second.fs.remove(second.worktree, { recursive: true });
 
-    const restored = yield* Effect.all(
-      requests.map((request) => ledger.syncPayload(request, client)),
+    const restored = yield* Effect.forEach(
+      requests,
+      (request) => ledger.syncPayload(request, client),
       { concurrency: 2 },
     );
 
