@@ -6,7 +6,7 @@ index 6e821c0c..5e440e2c 100644
  ## Where code lives
  
  - `apps/server` - WebSocket, orchestration, providers, checkpointing. Effect-heavy: read `.repos/effect/LLMS.md` before writing Effect code.
-+- `.repos/effect` is pinned to stable `effect@4.0.0` independently of this vendored T3 Code snapshot's prerelease runtime catalog. Ordinary reference sync preserves the pin; `--latest` explicitly selects `main`.
++- `.repos/effect` is pinned to stable `effect@4.1.7` independently of this vendored T3 Code snapshot's prerelease runtime catalog. Ordinary reference sync preserves the pin; `--latest` explicitly selects `main`.
  - `apps/web` - React/Vite UI. `apps/desktop` wraps it, `apps/mobile` is React Native, `apps/marketing` is the site.
  - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.
  - `packages/shared` - shared runtime utils, subpath exports, no barrel.
@@ -26,7 +26,7 @@ index 3a80d331..07528835 100644
      prefix: ".repos/effect",
      repository: "https://github.com/Effect-TS/effect.git",
      latestRef: "main",
-+    pinnedRef: "effect@4.0.0",
++    pinnedRef: "effect@4.1.7",
      versionSourcePath: "pnpm-workspace.yaml",
      packageVersionPath: ["catalog", "effect"],
      versionTagPrefix: "effect@",
@@ -59,7 +59,7 @@ index 0a58fe8c..5a4630b5 100644
 -        yield* resolveReferenceRepoRef(effectSmol, rootDir, false),
 -        "effect@4.0.0-beta.73",
 +        yield* resolveReferenceRepoRef(effectReference, rootDir, false),
-+        "effect@4.0.0",
++        "effect@4.1.7",
        );
      }),
    );
@@ -104,7 +104,7 @@ index 0a58fe8c..5a4630b5 100644
          "--prefix=.repos/effect",
          "https://github.com/Effect-TS/effect.git",
 -        "effect@4.0.0-beta.73",
-+        "effect@4.0.0",
++        "effect@4.1.7",
          "--squash",
        ]);
  
@@ -120,7 +120,7 @@ index 0a58fe8c..5a4630b5 100644
              "--prefix=.repos/effect",
              "https://github.com/Effect-TS/effect.git",
 -            "effect@4.0.0-beta.73",
-+            "effect@4.0.0",
++            "effect@4.1.7",
              "--squash",
            ],
          },
@@ -134,7 +134,7 @@ index 0a58fe8c..5a4630b5 100644
 -      assert.equal(error.repository, effectSmol.repository);
 -      assert.equal(error.ref, "effect@4.0.0-beta.73");
 +      assert.equal(error.repository, effectReference.repository);
-+      assert.equal(error.ref, "effect@4.0.0");
++      assert.equal(error.ref, "effect@4.1.7");
        assert.equal(error.rootDir, rootDir);
        assert.equal(error.argumentCount, commands[0]?.args.length);
        assert.equal(error.exitCode, 23);
