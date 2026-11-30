@@ -2,8 +2,14 @@ import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import type { InstantRange } from "@token-ledger/core/calendar";
 import { InvalidRequest, type RepriceScan } from "@token-ledger/core/ledger";
-import type { Provider } from "@token-ledger/core/model";
-import { RepricePayload, type SyncBucket, SyncPayload } from "@token-ledger/core/sync";
+import { ModelId, PricingBasis, type Provider } from "@token-ledger/core/model";
+import {
+  MachineId,
+  RepricePayload,
+  SessionKey,
+  type SyncBucket,
+  SyncPayload,
+} from "@token-ledger/core/sync";
 import { DateTime, Effect, FileSystem, Fiber, Path, Predicate, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -26,16 +32,16 @@ import { RepricingStatus } from "./upload.ts";
 
 const token = Redacted.make("toki_fixture_secret");
 
-const machine = "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a";
+const machine = MachineId.make("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a");
 
-const basis = "token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers";
+const basis = PricingBasis.make("token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers");
 
 const windowStart = "2026-10-10T22:00:00.000Z";
 
 const windowEnd = "2026-10-24T22:00:00.000Z";
 
 /** What a sync stored; `null` for a sync that priced without vendor rates, claiming no basis. */
-const payload = (pricingBasis: string | null) =>
+const payload = (pricingBasis: PricingBasis | null) =>
   SyncPayload.make({
     version: 1,
     machine: { id: machine, label: "test-machine" },
@@ -64,10 +70,10 @@ const decodeReprice = Schema.decodeUnknownSync(Schema.fromJsonString(RepricePayl
 function bucket(provider: Provider, hourStart: string, index = 0): SyncBucket {
   return {
     hourStart,
-    sessionKey: index.toString(16).padStart(32, "0"),
+    sessionKey: SessionKey.make(index.toString(16).padStart(32, "0")),
     project: "github.com/example/app",
     provider,
-    model: "fixture-model",
+    model: ModelId.make("fixture-model"),
     tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 1 },
     records: 1,
     estimatedCostUsd: 0.001,
@@ -175,7 +181,7 @@ function run(
   directory: string,
   scan: RepriceRun["scan"],
   providers: ReadonlyArray<Provider> = ["codex", "claude", "copilot", "pi"],
-  pricingBasis: string | null = basis,
+  pricingBasis: PricingBasis | null = basis,
 ): RepriceRun {
   return {
     server: new URL("https://toki.example/api"),
@@ -264,7 +270,10 @@ describe("repricePlan", () => {
     ]);
 
     for (const other of [
-      { ...completed, basis: "token-ledger-pricing@0;copilot-rates@2026-09-01;litellm@tiers" },
+      {
+        ...completed,
+        basis: PricingBasis.make("token-ledger-pricing@0;copilot-rates@2026-09-01;litellm@tiers"),
+      },
       { ...completed, from: DateTime.makeUnsafe("2026-10-02T09:00:00Z") },
       { ...completed, server: "https://other.example" },
       { ...completed, provider: "claude" as const },
@@ -402,7 +411,7 @@ describe("repriceStoredUsage", () => {
           directory,
           scan,
           undefined,
-          "token-ledger-pricing@2;copilot-rates@2026-11-01;litellm@tiers",
+          PricingBasis.make("token-ledger-pricing@2;copilot-rates@2026-11-01;litellm@tiers"),
         ),
       ).pipe(Effect.provideService(HttpClient.HttpClient, server.client));
 

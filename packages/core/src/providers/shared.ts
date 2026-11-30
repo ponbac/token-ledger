@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import type { UsageRecord } from "../model.ts";
+import type { RecordId, UsageRecord } from "../model.ts";
 
 /** A billing plan the provider reported at an instant; never tied to a session. */
 export interface PlanHint {
@@ -16,7 +16,7 @@ export interface ParseResult {
   readonly deferred: readonly UsageRecord[];
   readonly hints: readonly PlanHint[];
   /** IDs of requests that are not usage to count, so no other source's copy is counted either. */
-  readonly excluded: readonly string[];
+  readonly excluded: readonly RecordId[];
   readonly malformed: number;
   readonly skipped: number;
   readonly warnings: readonly string[];

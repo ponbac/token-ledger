@@ -1,10 +1,22 @@
 import { assert, it } from "@effect/vitest";
 
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
-import { PriceBook, type Coverage } from "./model.ts";
+import { RequestId } from "./billing-hints.ts";
 import {
+  ModelId,
+  PriceBook,
+  PricingBasis,
+  ProjectName,
+  RecordId,
+  SessionId,
+  type Coverage,
+} from "./model.ts";
+import { requestId as copilotRecordId } from "./providers/copilot.ts";
+import {
+  MachineId,
   RepricePayload,
+  SessionKey,
   type SyncBucket,
   SyncCoverage,
   SyncPayload,
@@ -92,10 +104,10 @@ it("only builds payloads the server can store", () => {
     buckets.add(
       {
         provider: "codex",
-        id: model,
-        session: "session",
+        id: RecordId.make(model),
+        session: SessionId.make("session"),
         timestamp: Date.parse("2026-09-22T10:00:00Z"),
-        model,
+        model: ModelId.make(model),
         cwd: null,
         repository: null,
         tokens: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1 },
@@ -223,10 +235,10 @@ it("prices each record at its own tier before summing the bucket", () => {
     buckets.add(
       {
         provider: "codex",
-        id,
-        session: "session",
+        id: RecordId.make(id),
+        session: SessionId.make("session"),
         timestamp: Date.parse("2026-10-20T10:00:00Z"),
-        model: "tiered",
+        model: ModelId.make("tiered"),
         cwd: null,
         repository: null,
         tokens: { input: 1_000, cacheRead, cacheWrite: 0, output: 100 },
@@ -259,10 +271,10 @@ it("uploads the priced subtotal of a bucket that also has unpriced records", () 
     buckets.add(
       {
         provider: "copilot",
-        id,
-        session: "session",
+        id: RecordId.make(id),
+        session: SessionId.make("session"),
         timestamp: Date.parse("2026-09-22T10:00:00Z"),
-        model,
+        model: ModelId.make(model),
         cwd: null,
         repository: null,
         tokens: { input: 1_000_000, cacheRead: 0, cacheWrite, output: 0 },
@@ -331,9 +343,9 @@ it("splits reprice-only uploads into requests the server accepts", () => {
     model = "test-model",
   ): SyncBucket => ({
     ...fields,
-    sessionKey: index.toString(16).padStart(32, "0"),
+    sessionKey: SessionKey.make(index.toString(16).padStart(32, "0")),
     project,
-    model,
+    model: ModelId.make(model),
   });
 
   const valid = Schema.is(RepricePayload);
@@ -403,4 +415,36 @@ it("splits reprice-only uploads into requests the server accepts", () => {
     payload([unhourly]),
   ])
     assert.isFalse(valid(invalid));
+});
+
+it("decodes branded identifier schemas at boundaries and keeps Copilot RecordId distinct from RequestId", () => {
+  assert.isTrue(Schema.is(MachineId)("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a"));
+  assert.isFalse(Schema.is(MachineId)("not-a-uuid"));
+
+  assert.isTrue(Schema.is(SessionKey)("0123456789abcdef0123456789abcdef"));
+  assert.isFalse(Schema.is(SessionKey)("0123456789ABCDEF0123456789ABCDEF"));
+  assert.isFalse(Schema.is(SessionKey)("short"));
+
+  assert.isTrue(Schema.is(RequestId)("req-123"));
+  assert.isFalse(Schema.is(RequestId)(""));
+
+  assert.strictEqual(Schema.decodeSync(ProjectName)("  Client A  "), "Client A");
+  assert.isTrue(Option.isNone(Schema.decodeOption(ProjectName)("   ")));
+
+  assert.isTrue(Schema.is(PricingBasis)("token-ledger-pricing@2;litellm@tiers"));
+  assert.isFalse(Schema.is(PricingBasis)("has spaces"));
+
+  // Compile-time guard: Copilot's composite record ID is branded RecordId, never RequestId.
+  const composite: RecordId = copilotRecordId(RequestId.make("req-1"), {
+    input: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 1,
+  });
+
+  const distinctFromRequestId: ReturnType<typeof copilotRecordId> extends RequestId ? never : true =
+    true;
+
+  assert.strictEqual(composite, "response:req-1#1:1");
+  assert.isTrue(distinctFromRequestId);
 });

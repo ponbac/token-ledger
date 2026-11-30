@@ -6,6 +6,7 @@ import {
   ConfigProvider,
   Effect,
   FileSystem,
+  Layer,
   Option,
   Path,
   PlatformError,
@@ -19,11 +20,13 @@ import {
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { HostEnvironment, type HostFacts } from "./host.ts";
 import {
   type Action,
   type DailyJob,
   type ScheduledSync,
   describe,
+  hostScheduler,
   launchAgent,
   perform,
   powershellArguments,
@@ -897,6 +900,63 @@ suite("retiming a once-a-day schedule", () => {
         assert.isTrue(Option.isNone(yield* retime));
         assert.lengthOf(lines, 2);
         assert.strictEqual(yield* fs.readFileString(timer), dailyTimer);
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, HostEnvironment.layer))),
+  );
+});
+
+suite("hostScheduler", () => {
+  it.effect("selects scheduler by HostEnvironment platform and fails on unsupported OS", () =>
+    Effect.gen(function* () {
+      const host = (platform: NodeJS.Platform): HostFacts => ({
+        platform,
+        home: "/fake/home",
+        cwd: "/fake/cwd",
+        execPath: "/fake/bin/node",
+        hostname: "test-host",
+        uid: Option.some(501),
+        stdoutColumns: 120,
+        stdoutHasColors: false,
+        stdinIsTTY: false,
+      });
+
+      const env = ConfigProvider.fromEnv({ env: {} });
+
+      const linux = yield* hostScheduler.pipe(
+        Effect.provideService(HostEnvironment, host("linux")),
+        Effect.provideService(ConfigProvider.ConfigProvider, env),
+      );
+
+      assert.strictEqual(linux.name, "systemd user timer");
+
+      const darwin = yield* hostScheduler.pipe(
+        Effect.provideService(HostEnvironment, host("darwin")),
+        Effect.provideService(ConfigProvider.ConfigProvider, env),
+      );
+
+      assert.strictEqual(darwin.name, "launchd agent");
+
+      const win = yield* hostScheduler.pipe(
+        Effect.provideService(HostEnvironment, host("win32")),
+        Effect.provideService(ConfigProvider.ConfigProvider, env),
+      );
+
+      assert.strictEqual(win.name, "Task Scheduler task");
+
+      const darwinMissingUid = yield* hostScheduler.pipe(
+        Effect.provideService(HostEnvironment, { ...host("darwin"), uid: Option.none() }),
+        Effect.provideService(ConfigProvider.ConfigProvider, env),
+        Effect.flip,
+      );
+
+      assert.strictEqual(darwinMissingUid._tag, "@token-ledger/cli/ScheduleError");
+
+      const unsupported = yield* hostScheduler.pipe(
+        Effect.provideService(HostEnvironment, host("freebsd")),
+        Effect.provideService(ConfigProvider.ConfigProvider, env),
+        Effect.flip,
+      );
+
+      assert.strictEqual(unsupported._tag, "@token-ledger/cli/ScheduleError");
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -1,6 +1,13 @@
 // Fork-copy handling is adapted from T3 Code (MIT); see THIRD_PARTY_NOTICES.md.
 import { Option, Schema } from "effect";
-import { RepositoryReference, type Tokens, type UsageRecord } from "../model.ts";
+import {
+  ModelId,
+  RecordId,
+  RepositoryReference,
+  SessionId,
+  type Tokens,
+  type UsageRecord,
+} from "../model.ts";
 import {
   decodeJson,
   empty,
@@ -175,9 +182,9 @@ export function codexParser(file: string): TranscriptParser {
         records: [
           {
             provider: "codex",
-            id: `${session}:${ms}:${signature}`,
-            session,
-            model,
+            id: RecordId.make(`${session}:${ms}:${signature}`),
+            session: SessionId.make(session),
+            model: ModelId.make(model),
             cwd,
             repository,
             timestamp: ms,

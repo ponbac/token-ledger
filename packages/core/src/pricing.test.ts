@@ -1,10 +1,18 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, FileSystem, Layer, Path, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import { Effect, FileSystem, Layer, Logger, Path, References, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 import { CopilotRateCard, copilotRates } from "./copilot-rates.ts";
-import { PriceBook, PricingBasis, type Tokens, type UsageRecord } from "./model.ts";
+import {
+  ModelId,
+  PriceBook,
+  PricingBasis,
+  RecordId,
+  SessionId,
+  type Tokens,
+  type UsageRecord,
+} from "./model.ts";
 import { configuredPricing, loadPrices, priceRecord, pricingBasis } from "./pricing.ts";
 
 const october = Date.parse("2026-10-20T10:00:00Z");
@@ -18,10 +26,10 @@ function request(
 ): UsageRecord {
   return {
     ...route,
-    id: model,
-    session: "session",
+    id: RecordId.make(model),
+    session: SessionId.make("session"),
     timestamp,
-    model,
+    model: ModelId.make(model),
     cwd: null,
     repository: null,
     tokens,
@@ -198,7 +206,7 @@ describe("vendor rates", () => {
         source: "fixture",
         fetchedAt: "2026-09-01T00:00:00Z",
         prices: { "anthropic/test": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: null } },
-        basis: "not-a-snapshot-field",
+        basis: PricingBasis.make("not-a-snapshot-field"),
       });
 
       yield* fs.writeFileString(cache, JSON.stringify(book));
@@ -799,4 +807,62 @@ describe("pricing basis", () => {
     );
     assert.isNull(priceRecord(request("extreme", tokens(1e9)), huge).usd);
   });
+
+  it.effect("logs cache and remote fetch fallbacks at debug without exposing cache paths", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const cache = path.join(root, "PRIVATE_CACHE_SENTINEL", "prices-v2.json");
+
+      yield* fs.makeDirectory(path.dirname(cache), { recursive: true });
+      yield* fs.writeFileString(cache, '{"corrupt":"PRIVATE_CACHE_BODY_SENTINEL"');
+
+      const logs: Array<{ readonly level: string; readonly text: string }> = [];
+
+      const failingHttp = HttpClient.make((req) =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request: req }),
+          }),
+        ),
+      );
+
+      const capture = Layer.mergeAll(
+        NodeServices.layer,
+        Layer.succeed(HttpClient.HttpClient, failingHttp),
+        Logger.layer([
+          Logger.make(({ logLevel, message }) => {
+            logs.push({ level: logLevel, text: JSON.stringify(message) });
+          }),
+        ]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+      );
+
+      const result = yield* loadPrices(cache, false).pipe(Effect.provide(capture));
+
+      assert.strictEqual(result.status, "unavailable");
+      assert.isTrue(
+        logs.some(
+          (entry) =>
+            entry.level === "Debug" && entry.text.includes("Ignoring unreadable pricing cache"),
+        ),
+      );
+      assert.isTrue(
+        logs.some(
+          (entry) =>
+            entry.level === "Debug" &&
+            entry.text.includes("Failed to fetch remote pricing table") &&
+            entry.text.includes("TransportError"),
+        ),
+      );
+      assert.isTrue(
+        logs.every(
+          (entry) =>
+            !entry.text.includes("PRIVATE_CACHE_SENTINEL") &&
+            !entry.text.includes("PRIVATE_CACHE_BODY_SENTINEL"),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

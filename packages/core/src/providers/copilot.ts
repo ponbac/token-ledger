@@ -1,14 +1,14 @@
 import { Option, Schema } from "effect";
 
-import type { ChatgptRequest } from "../billing-hints.ts";
-import { RepositoryReference, type UsageRecord } from "../model.ts";
+import { type ChatgptRequest, RequestId } from "../billing-hints.ts";
+import { ModelId, RecordId, RepositoryReference, SessionId, type UsageRecord } from "../model.ts";
 import { decodeJson, empty, malformed, skipped, type TranscriptParser } from "./shared.ts";
 
 /** Allowlisted Copilot accounting attributes, shared by JSONL and SQLite decoding. */
 export const CopilotAttributes = Schema.Struct({
   "gen_ai.operation.name": Schema.optionalKey(Schema.String),
   "gen_ai.response.model": Schema.optionalKey(Schema.String),
-  "gen_ai.response.id": Schema.optionalKey(Schema.NonEmptyString),
+  "gen_ai.response.id": Schema.optionalKey(RequestId),
   "gen_ai.request.model": Schema.optionalKey(Schema.String),
   "gen_ai.conversation.id": Schema.optionalKey(Schema.String),
   "gen_ai.usage.input_tokens": Schema.optionalKey(Schema.Natural),
@@ -44,7 +44,7 @@ const InferenceEvent = Schema.Struct({
   attributes: Schema.Struct({
     ...CopilotAttributes.fields,
     "event.name": Schema.Literal("gen_ai.client.inference.operation.details"),
-    "gen_ai.response.id": Schema.NonEmptyString,
+    "gen_ai.response.id": RequestId,
   }),
 });
 
@@ -63,7 +63,7 @@ interface AttributionSpan {
 interface Candidate {
   readonly record: UsageRecord;
   readonly spanKey: string | undefined;
-  readonly responseId: string | undefined;
+  readonly responseId: RequestId | undefined;
   readonly isSpan: boolean;
   /** The repository the proxy hinted for this request, used only when Copilot names none. */
   readonly hinted?: UsageRecord["repository"];
@@ -73,8 +73,10 @@ interface Candidate {
  * A Copilot request's identity: its response ID with its prompt and output token counts, as
  * every copy of the request reports them. Prompt counts include cache reads and writes.
  */
-export const requestId = (responseId: string, tokens: UsageRecord["tokens"]) =>
-  `response:${responseId}#${tokens.input + tokens.cacheRead + tokens.cacheWrite}:${tokens.output}`;
+export const requestId = (responseId: RequestId, tokens: UsageRecord["tokens"]): RecordId =>
+  RecordId.make(
+    `response:${responseId}#${tokens.input + tokens.cacheRead + tokens.cacheWrite}:${tokens.output}`,
+  );
 
 /** Whether Copilot named a GitHub repository as `owner/name`, its identity on GitHub. */
 export const isOwnerAndName = (repository: string) =>
@@ -96,7 +98,7 @@ function repositoryReference(attributes: typeof CopilotAttributes.Type): UsageRe
 /** Buffers one Copilot source to resolve out-of-order spans before request deduplication. */
 export function copilotParser(
   file: string,
-  chatgptRequests: ReadonlyMap<string, ChatgptRequest> = new Map(),
+  chatgptRequests: ReadonlyMap<RequestId, ChatgptRequest> = new Map(),
 ): TranscriptParser {
   const spans = new Map<string, AttributionSpan>();
   const candidates: Candidate[] = [];
@@ -178,10 +180,10 @@ export function copilotParser(
 
       const record: UsageRecord = {
         provider: "copilot",
-        id: `${span.traceId}:${span.spanId}`,
-        session: a["gen_ai.conversation.id"] ?? a["session.id"] ?? file,
+        id: RecordId.make(`${span.traceId}:${span.spanId}`),
+        session: SessionId.make(a["gen_ai.conversation.id"] ?? a["session.id"] ?? file),
         timestamp: ms,
-        model: a["gen_ai.response.model"] ?? a["gen_ai.request.model"] ?? "unknown",
+        model: ModelId.make(a["gen_ai.response.model"] ?? a["gen_ai.request.model"] ?? "unknown"),
         cwd: null,
         repository: repositoryReference(a),
         tokens: { input: input - cacheRead - cacheWrite, output, cacheRead, cacheWrite },
@@ -200,7 +202,7 @@ export function copilotParser(
       // A request span may lack the response ID its inference event carries. It takes the
       // ID when exactly one event shares its span key, so the request counts once. Events keep
       // their own IDs: separate requests can log events under one non-request span.
-      const eventResponses = new Map<string, Set<string>>();
+      const eventResponses = new Map<string, Set<RequestId>>();
 
       for (const { spanKey, responseId, isSpan } of candidates)
         if (!isSpan && spanKey !== undefined && responseId !== undefined)

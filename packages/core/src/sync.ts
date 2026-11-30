@@ -6,9 +6,11 @@ import type { InstantRange } from "./calendar.ts";
 import {
   BillingProvider,
   Coverage,
+  ModelId,
   PriceBook,
   PricingBasis,
   Provider,
+  type SessionId,
   Tokens,
   type UsageRecord,
 } from "./model.ts";
@@ -31,12 +33,16 @@ const UtcHour = UtcInstant.check(Schema.makeFilter((s) => Date.parse(s) % hour =
 
 const maxTextLength = 512;
 
-/** Text the server can store and index: no NUL characters and at most 512 code points. */
-const Text = Schema.String.check(
-  Schema.makeFilter((s) => !s.includes("\0") && Array.from(s).length <= maxTextLength, {
+/** Filter for text the server can store and index: no NUL characters and at most 512 code points. */
+const storableText = Schema.makeFilter<string>(
+  (s) => !s.includes("\0") && Array.from(s).length <= maxTextLength,
+  {
     expected: `text without NUL characters, at most ${maxTextLength} characters`,
-  }),
+  },
 );
+
+/** Text the server can store and index: no NUL characters and at most 512 code points. */
+const Text = Schema.String.check(storableText);
 
 const NonEmptyText = Text.check(Schema.isMinLength(1));
 
@@ -47,11 +53,22 @@ function storable(text: string): string {
 }
 
 /** A truncated SHA-256 of provider and session; never a raw session ID or file path. */
-const SessionKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/));
+export const SessionKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/)).pipe(
+  Schema.brand("SessionKey"),
+);
+
+/** A 32-character lowercase hex session digest. */
+export type SessionKey = typeof SessionKey.Type;
+
+/** Stable random UUID identifying one installation. */
+export const MachineId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("MachineId"));
+
+/** Stable installation UUID. */
+export type MachineId = typeof MachineId.Type;
 
 /** One installation. The ID is random and stable; the label is editable and only for display. */
 export const SyncMachine = Schema.Struct({
-  id: Schema.String.check(Schema.isUUID()),
+  id: MachineId,
   label: NonEmptyText,
 });
 
@@ -67,6 +84,9 @@ export const SyncClient = Schema.Struct({
 /** Payload inputs supplied by the uploading application rather than read from histories. */
 export interface SyncClient extends Schema.Schema.Type<typeof SyncClient> {}
 
+/** Unbranded boundary input accepted by `Ledger` sync methods before Schema decoding. */
+export type SyncClientInput = typeof SyncClient.Encoded;
+
 const Cost = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
 
 /**
@@ -80,7 +100,7 @@ export const SyncBucket = Schema.Struct({
   sessionKey: SessionKey,
   project: NonEmptyText,
   provider: Provider,
-  model: Text,
+  model: ModelId.check(storableText),
   tokens: Tokens,
   records: Schema.Int.check(Schema.isGreaterThan(0)),
   estimatedCostUsd: Schema.NullOr(Cost),
@@ -320,8 +340,10 @@ export function hourRange(range: InstantRange): InstantRange {
 }
 
 /** Stable across syncs; hashing keeps path-based session fallbacks on the machine. */
-function sessionKey(provider: Provider, session: string): string {
-  return createHash("sha256").update(`${provider}\0${session}`).digest("hex").slice(0, 32);
+function sessionKey(provider: Provider, session: SessionId): SessionKey {
+  return SessionKey.make(
+    createHash("sha256").update(`${provider}\0${session}`).digest("hex").slice(0, 32),
+  );
 }
 
 /**
@@ -335,7 +357,7 @@ export function sessionBuckets(pricing: PriceBook) {
     {
       readonly record: UsageRecord;
       readonly project: string;
-      readonly model: string;
+      readonly model: ModelId;
       readonly hourStart: number;
       readonly usage: UsageTotals;
     }
@@ -345,7 +367,7 @@ export function sessionBuckets(pricing: PriceBook) {
     add(record: UsageRecord, name: string): void {
       const hourStart = Math.floor(record.timestamp / hour) * hour;
       const project = storable(name);
-      const model = storable(record.model);
+      const model = ModelId.make(storable(record.model));
 
       const key = JSON.stringify([
         hourStart,

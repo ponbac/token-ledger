@@ -1256,6 +1256,15 @@ await test("copilot enable sets the export up once, and reports then read both e
         [exports, "ok", 2],
       ],
     });
+
+    // Corrupt VS Code settings produce a ByHand step and exit 2 cleanly via CliExit.
+    writeFileSync(settings, "{corrupt");
+
+    const byHand = run(["copilot", "enable", "--vscode", "--dry-run"]);
+
+    assert.equal(byHand.status, 2);
+    assert.equal(byHand.stderr, "");
+    assert.match(byHand.stdout, /syntax error/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

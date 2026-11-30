@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import type { UsageRecord } from "../model.ts";
+import { ModelId, RecordId, SessionId, type UsageRecord } from "../model.ts";
 import { decodeJson, empty, malformed, skipped, type TranscriptParser } from "./shared.ts";
 
 const Counts = Schema.Struct({
@@ -72,10 +72,10 @@ export function grokParser(file: string): TranscriptParser {
         records.push({
           aggregate: true,
           provider: "grok",
-          id: `${session}:${promptId ?? `${file}:${lineNumber}`}:${model}`,
-          session,
+          id: RecordId.make(`${session}:${promptId ?? `${file}:${lineNumber}`}:${model}`),
+          session: SessionId.make(session),
           timestamp: ms,
-          model,
+          model: ModelId.make(model),
           cwd: null,
           repository: null,
           tokens: {

@@ -1,6 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RepricePayload, SyncPayload } from "@token-ledger/core/sync";
-import { DateTime, Effect, Fiber, Option, Predicate, Redacted, Schema } from "effect";
+import { PricingBasis, ModelId } from "@token-ledger/core/model";
+import { MachineId, RepricePayload, SessionKey, SyncPayload } from "@token-ledger/core/sync";
+import {
+  DateTime,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Predicate,
+  Redacted,
+  References,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 import {
   HttpClient,
@@ -20,7 +32,7 @@ import {
 
 const payload = SyncPayload.make({
   version: 1,
-  machine: { id: "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a", label: "test-machine" },
+  machine: { id: MachineId.make("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a"), label: "test-machine" },
   clientVersion: "0.0.0-test",
   timeZone: "Europe/Stockholm",
   window: { start: "2026-09-21T22:00:00.000Z", end: "2026-09-22T22:00:00.000Z" },
@@ -53,8 +65,8 @@ function server(respond: (request: HttpClientRequest.HttpClientRequest) => Respo
 }
 
 describe("hasUploaded", () => {
-  const id = "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a";
-  const other = "0b0b0b0b-0000-4000-8000-000000000000";
+  const id = MachineId.make("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a");
+  const other = MachineId.make("0b0b0b0b-0000-4000-8000-000000000000");
 
   const list = (machines: ReadonlyArray<string>) => ({
     staleAfterDays: 7,
@@ -230,6 +242,7 @@ describe("upload", () => {
     Effect.gen(function* () {
       const sentinel = "SENTINEL_SECRET_BEARER_TOKEN_12345";
       const secretToken = Redacted.make(sentinel);
+      const logs: Array<{ readonly level: string; readonly text: string }> = [];
 
       const leakingClient = HttpClient.make((request) =>
         Effect.fail(
@@ -242,8 +255,18 @@ describe("upload", () => {
         ),
       );
 
+      const capture = Layer.mergeAll(
+        Layer.succeed(HttpClient.HttpClient, leakingClient),
+        Logger.layer([
+          Logger.make(({ logLevel, message }) => {
+            logs.push({ level: logLevel, text: JSON.stringify(message) });
+          }),
+        ]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+      );
+
       const uploadFiber = yield* upload(new URL("https://toki.example"), secretToken, payload).pipe(
-        Effect.provideService(HttpClient.HttpClient, leakingClient),
+        Effect.provide(capture),
         Effect.flip,
         Effect.forkChild,
       );
@@ -268,12 +291,8 @@ describe("upload", () => {
         new URL("https://toki.example"),
         secretToken,
         payload.machine.id,
-        "token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers",
-      ).pipe(
-        Effect.provideService(HttpClient.HttpClient, leakingClient),
-        Effect.flip,
-        Effect.forkChild,
-      );
+        PricingBasis.make("token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers"),
+      ).pipe(Effect.provide(capture), Effect.flip, Effect.forkChild);
 
       yield* TestClock.adjust("1 minute");
       const repriceFailure = yield* Fiber.join(repriceFiber);
@@ -290,6 +309,18 @@ describe("upload", () => {
         JSON.stringify(Schema.encodeSync(RepricingUnavailable)(repriceFailure)),
         sentinel,
       );
+      assert.isTrue(
+        logs.some(
+          (entry) => entry.level === "Debug" && entry.text.includes("Upload attempt failed"),
+        ),
+      );
+      assert.isTrue(
+        logs.some(
+          (entry) =>
+            entry.level === "Debug" && entry.text.includes("Repricing request attempt failed"),
+        ),
+      );
+      assert.isTrue(logs.every((entry) => !entry.text.includes(sentinel)));
     }),
   );
 
@@ -331,8 +362,8 @@ describe("upload", () => {
 });
 
 describe("repricing", () => {
-  const id = "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a";
-  const basis = "token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers";
+  const id = MachineId.make("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a");
+  const basis = PricingBasis.make("token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers");
 
   const repricing = RepricePayload.make({
     version: 1,
@@ -341,10 +372,10 @@ describe("repricing", () => {
     buckets: [
       {
         hourStart: "2026-10-03T14:00:00.000Z",
-        sessionKey: "0".repeat(32),
+        sessionKey: SessionKey.make("0".repeat(32)),
         project: "github.com/example/app",
         provider: "copilot",
-        model: "fixture-model",
+        model: ModelId.make("fixture-model"),
         tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 1 },
         records: 1,
         estimatedCostUsd: 0.001,

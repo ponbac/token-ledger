@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
 
-import { Clock, DateTime, Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Option, Path, Predicate, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { type CopilotRateCard, copilotPrice, copilotRates } from "./copilot-rates.ts";
+import { type SafeCause, platformCause, safeCause, schemaCause } from "./errors.ts";
 import {
   ModelPrice,
   PriceBook,
   type PriceTier,
-  type PricingBasis,
+  PricingBasis,
   type Rates,
   type Tokens,
   type UsageRecord,
@@ -228,9 +229,21 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
   const path = yield* Path.Path;
   const now = yield* Clock.currentTimeMillis;
 
-  const cached = yield* fs
-    .readFileString(cachePath)
-    .pipe(Effect.flatMap(decodeBook), Effect.option);
+  yield* Effect.annotateCurrentSpan({ offline });
+
+  const cached = yield* fs.readFileString(cachePath).pipe(
+    Effect.flatMap(decodeBook),
+    Effect.asSome,
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(Option.none<PriceBook>())),
+    Effect.catchTag(["PlatformError", "SchemaError"], (error) =>
+      Effect.logDebug(
+        "Ignoring unreadable pricing cache",
+        Predicate.isTagged(error, "PlatformError")
+          ? platformCause("Pricing.readCache", error)
+          : schemaCause("Pricing.readCache", error),
+      ).pipe(Effect.as(Option.none<PriceBook>())),
+    ),
+  );
 
   const previous = Option.getOrNull(cached);
 
@@ -249,6 +262,8 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
     reused !== null &&
     (offline || (reused.fetchedAt !== null && now - Date.parse(reused.fetchedAt) < 86_400_000))
   ) {
+    yield* Effect.annotateCurrentSpan({ status: reused.status });
+
     return reused;
   }
 
@@ -259,7 +274,11 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
     prices: {},
   });
 
-  if (offline) return unavailable;
+  if (offline) {
+    yield* Effect.annotateCurrentSpan({ status: unavailable.status });
+
+    return unavailable;
+  }
 
   const fetched = yield* Effect.gen(function* () {
     const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
@@ -284,9 +303,42 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
       fetchedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
       prices,
     });
-  }).pipe(Effect.timeout("15 seconds"), Effect.option);
+  }).pipe(
+    Effect.timeout("15 seconds"),
+    Effect.asSome,
+    Effect.catchTag(["HttpClientError", "SchemaError", "TimeoutError"], (error) => {
+      const cause: SafeCause = Schema.isSchemaError(error)
+        ? schemaCause("Pricing.fetch", error)
+        : Predicate.isTagged(error, "TimeoutError")
+          ? safeCause({ operation: "Pricing.fetch", kind: "TimeoutError" })
+          : safeCause(
+              error.response === undefined
+                ? {
+                    operation: "Pricing.fetch",
+                    kind: "HttpClientError",
+                    reason: error.reason._tag,
+                  }
+                : {
+                    operation: "Pricing.fetch",
+                    kind: "HttpClientError",
+                    reason: error.reason._tag,
+                    status: error.response.status,
+                  },
+            );
 
-  if (Option.isNone(fetched)) return reused ?? unavailable;
+      return Effect.logDebug("Failed to fetch remote pricing table", cause).pipe(
+        Effect.as(Option.none<PriceBook>()),
+      );
+    }),
+  );
+
+  if (Option.isNone(fetched)) {
+    const fallback = reused ?? unavailable;
+    yield* Effect.annotateCurrentSpan({ status: fallback.status });
+
+    return fallback;
+  }
+
   const book = fetched.value;
   // A read-only or unavailable cache must not discard successfully fetched rates.
   yield* Effect.gen(function* () {
@@ -300,7 +352,19 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
     const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(PriceBook))(book);
     yield* fs.writeFileString(temporary, serialized);
     yield* fs.rename(temporary, cachePath);
-  }).pipe(Effect.scoped, Effect.option);
+  }).pipe(
+    Effect.scoped,
+    Effect.catchTag(["PlatformError", "SchemaError"], (error) =>
+      Effect.logDebug(
+        "Failed to write pricing cache",
+        Predicate.isTagged(error, "PlatformError")
+          ? platformCause("Pricing.writeCache", error)
+          : schemaCause("Pricing.writeCache", error),
+      ),
+    ),
+  );
+
+  yield* Effect.annotateCurrentSpan({ status: book.status });
 
   return book;
 });
@@ -343,10 +407,10 @@ export function pricingBasis(
 
   const basis = `token-ledger-pricing@${pricingMethod};copilot-rates@${rates.version};litellm@tiers`;
 
-  if (configured.length === 0) return basis;
+  if (configured.length === 0) return PricingBasis.make(basis);
   const digest = createHash("sha256").update(JSON.stringify(configured)).digest("hex");
 
-  return `${basis};overrides@${digest.slice(0, 16)}`;
+  return PricingBasis.make(`${basis};overrides@${digest.slice(0, 16)}`);
 }
 
 /**

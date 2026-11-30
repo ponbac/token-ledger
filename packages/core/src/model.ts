@@ -35,7 +35,30 @@ export const Tokens = Schema.Struct({
 export interface Tokens extends Schema.Schema.Type<typeof Tokens> {}
 
 /** A configured project name, trimmed: it becomes a shared key when usage is synced. */
-export const ProjectName = Schema.Trim.check(Schema.isMinLength(1));
+export const ProjectName = Schema.Trim.check(Schema.isMinLength(1)).pipe(
+  Schema.brand("ProjectName"),
+);
+
+/** A configured, trimmed project name. */
+export type ProjectName = typeof ProjectName.Type;
+
+/** A provider model identifier (may be empty if a provider omitted a model name). */
+export const ModelId = Schema.String.pipe(Schema.brand("ModelId"));
+
+/** A provider model identifier. */
+export type ModelId = typeof ModelId.Type;
+
+/** A provider-local session identifier before hashing into a sync `SessionKey`. */
+export const SessionId = Schema.String.pipe(Schema.brand("SessionId"));
+
+/** A provider-local session identifier. */
+export type SessionId = typeof SessionId.Type;
+
+/** A provider-local deduplication key for one usage record. */
+export const RecordId = Schema.String.pipe(Schema.brand("RecordId"));
+
+/** A provider-local record identifier. */
+export type RecordId = typeof RecordId.Type;
 
 /** A directory to scan, or one JSONL file. A fixed project overrides inference. */
 export const Source = Schema.Struct({
@@ -122,7 +145,9 @@ export interface ModelPrice extends Schema.Schema.Type<typeof ModelPrice> {}
  * the server and compared for equality. Absent when the run used no vendor rates, so such a run
  * never claims the current basis.
  */
-export const PricingBasis = Schema.String.check(Schema.isPattern(/^[\x21-\x7e]{1,128}$/));
+export const PricingBasis = Schema.String.check(Schema.isPattern(/^[\x21-\x7e]{1,128}$/)).pipe(
+  Schema.brand("PricingBasis"),
+);
 
 /** A pricing basis: printable ASCII, 1 to 128 characters. */
 export type PricingBasis = typeof PricingBasis.Type;
@@ -166,10 +191,10 @@ export const RepositoryReference = Data.taggedEnum<RepositoryReference>();
 export interface UsageRecord {
   readonly provider: Provider;
   readonly billingProvider?: typeof BillingProvider.Type;
-  readonly id: string;
-  readonly session: string;
+  readonly id: RecordId;
+  readonly session: SessionId;
   readonly timestamp: number;
-  readonly model: string;
+  readonly model: ModelId;
   readonly cwd: string | null;
   readonly repository: RepositoryReference | null;
   readonly tokens: Tokens;
@@ -219,6 +244,9 @@ export const ReportRequest = Schema.Struct({
 /** Public request shared by the CLI and later UI. */
 export interface ReportRequest extends Schema.Schema.Type<typeof ReportRequest> {}
 
+/** Unbranded boundary input accepted by `Ledger` methods before Schema decoding. */
+export type ReportRequestInput = typeof ReportRequest.Encoded;
+
 /**
  * A bounded coverage summary per source, including skipped data. `files` and the diagnostic
  * counts describe the files opened; `filesBeforeWindow` counts those left unopened because they
@@ -245,7 +273,7 @@ export const ReportRow = Schema.Struct({
   project: Schema.String,
   day: Day,
   provider: Provider,
-  model: Schema.String,
+  model: ModelId,
   // The base tier; a request with a longer context may have been priced at a higher one.
   pricePerMillion: Schema.NullOr(Rates),
   tokens: Tokens,

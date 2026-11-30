@@ -1,6 +1,6 @@
 import { type SafeCause, safeCause, schemaCause } from "@token-ledger/core/errors";
 import type { PricingBasis } from "@token-ledger/core/model";
-import { RepricePayload, SyncPayload } from "@token-ledger/core/sync";
+import { MachineId, RepricePayload, SyncPayload } from "@token-ledger/core/sync";
 import {
   type Cause,
   type Duration,
@@ -91,7 +91,7 @@ const MachineList = Schema.Struct({
   staleAfterDays: Schema.Finite,
   from: Schema.String,
   to: Schema.String,
-  machines: Schema.Array(Schema.Struct({ machineId: Schema.String.check(Schema.isUUID()) })),
+  machines: Schema.Array(Schema.Struct({ machineId: MachineId })),
 });
 
 /** `path` under the server's base URL, whose own path may or may not end in a slash. */
@@ -190,6 +190,11 @@ export const upload = Effect.fn("Sync.upload")(function* (
   token: Redacted.Redacted<string>,
   payload: SyncPayload,
 ) {
+  yield* Effect.annotateCurrentSpan({
+    payloadVersion: payload.version,
+    bucketCount: payload.buckets.length,
+  });
+
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
   const url = endpoint(server, `ai-usage/machines/${payload.machine.id}/usage`);
 
@@ -212,6 +217,11 @@ export const upload = Effect.fn("Sync.upload")(function* (
           cause: httpCause("Sync.upload", error),
         }),
     ),
+    Effect.tapError((error) =>
+      Predicate.isTagged(error, "@token-ledger/cli/SyncUnreachable")
+        ? Effect.logDebug("Upload attempt failed", { cause: error.cause })
+        : Effect.void,
+    ),
     Effect.retry({
       while: Predicate.isTagged("@token-ledger/cli/SyncUnreachable"),
       schedule: Schedule.exponential("2 seconds"),
@@ -232,7 +242,7 @@ export const upload = Effect.fn("Sync.upload")(function* (
 export const hasUploaded = Effect.fn("Sync.hasUploaded")(function* (
   server: URL,
   token: Redacted.Redacted<string>,
-  id: string,
+  id: MachineId,
 ) {
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
   const url = endpoint(server, "ai-usage/machines");
@@ -419,6 +429,11 @@ function exchange<A>(
             cause: httpCause("Sync.repricing", error),
           }),
       ),
+      Effect.tapError((error) =>
+        Predicate.isTagged(error, "@token-ledger/cli/RepricingUnavailable")
+          ? Effect.logDebug("Repricing request attempt failed", { cause: error.cause })
+          : Effect.void,
+      ),
       Effect.retry({
         while: Predicate.isTagged("@token-ledger/cli/RepricingUnavailable"),
         schedule: Schedule.exponential("2 seconds"),
@@ -436,7 +451,7 @@ function exchange<A>(
 export const repricingStatus = Effect.fn("Sync.repricingStatus")(function* (
   server: URL,
   token: Redacted.Redacted<string>,
-  machineId: string,
+  machineId: MachineId,
   basis: PricingBasis,
 ) {
   return yield* exchange(
@@ -459,9 +474,11 @@ export const repricingStatus = Effect.fn("Sync.repricingStatus")(function* (
 export const reprice = Effect.fn("Sync.reprice")(function* (
   server: URL,
   token: Redacted.Redacted<string>,
-  machineId: string,
+  machineId: MachineId,
   payload: RepricePayload,
 ) {
+  yield* Effect.annotateCurrentSpan({ bucketCount: payload.buckets.length });
+
   const request = yield* HttpClientRequest.post(
     endpoint(server, `ai-usage/machines/${machineId}/repricing`),
   ).pipe(

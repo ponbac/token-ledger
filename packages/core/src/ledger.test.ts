@@ -2,11 +2,31 @@ import { DatabaseSync } from "node:sqlite";
 
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
-import { Clock, DateTime, Effect, FileSystem, Layer, Path, Result, Schema } from "effect";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Logger,
+  Path,
+  References,
+  Result,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 
 import { Ledger } from "./ledger.ts";
-import { PriceBook, ReportRequest, UsageReport, totalTokens, type Source } from "./model.ts";
+import {
+  ModelId,
+  PriceBook,
+  PricingBasis,
+  ProjectName,
+  ReportRequest,
+  UsageReport,
+  totalTokens,
+  type Source,
+} from "./model.ts";
 import { SyncPayload } from "./sync.ts";
 
 const runtime = Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -733,9 +753,9 @@ describe("Ledger reports through the public interface", () => {
 
       const report = yield* ledger.report(
         request([
-          { provider: "claude", path: claudeFile, project: "Client A" },
-          { provider: "grok", path: grokFile, project: "Client A" },
-          { provider: "copilot", path: copilotFile, project: "Client A" },
+          { provider: "claude", path: claudeFile, project: ProjectName.make("Client A") },
+          { provider: "grok", path: grokFile, project: ProjectName.make("Client A") },
+          { provider: "copilot", path: copilotFile, project: ProjectName.make("Client A") },
         ]),
       );
 
@@ -1971,7 +1991,7 @@ describe("Ledger sync payloads through the public interface", () => {
               cacheWrite: 3.75,
             },
           },
-          basis: "fixture-basis@1",
+          basis: PricingBasis.make("fixture-basis@1"),
         }),
       };
 
@@ -1986,8 +2006,8 @@ describe("Ledger sync payloads through the public interface", () => {
           bucket.estimatedCostUsd,
         ]),
         [
-          ["claude-sonnet-4.6", "copilot", (1_000 * 3 + 100 * 15) / 1e6],
-          ["unknown", null, null],
+          [ModelId.make("claude-sonnet-4.6"), "copilot", (1_000 * 3 + 100 * 15) / 1e6],
+          [ModelId.make("unknown"), null, null],
         ],
       );
 
@@ -2161,6 +2181,97 @@ describe("Ledger sync payloads through the public interface", () => {
         payload.buckets.map((bucket) => bucket.hourStart),
         ["2026-09-21T18:00:00.000Z", "2026-09-22T18:00:00.000Z"],
       );
+    }).pipe(Effect.provide(runtime)),
+  );
+
+  it.effect("logs unreadable scan entries at debug without exposing local file paths", () =>
+    Effect.gen(function* () {
+      const { fs, path, root } = yield* fixture();
+      const sentinelDir = path.join(root, "PRIVATE_SCAN_PATH_SENTINEL");
+      const brokenDb = path.join(sentinelDir, "opencode.db");
+
+      yield* fs.makeDirectory(sentinelDir, { recursive: true });
+      yield* fs.writeFileString(brokenDb, "not-a-sqlite-database");
+
+      const logs: Array<{ readonly level: string; readonly text: string }> = [];
+
+      const capture = Layer.mergeAll(
+        runtime,
+        Logger.layer([
+          Logger.make(({ logLevel, message }) => {
+            logs.push({ level: logLevel, text: JSON.stringify(message) });
+          }),
+        ]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+      );
+
+      const report = yield* Effect.gen(function* () {
+        const ledger = yield* Ledger;
+
+        return yield* ledger.report(request([{ provider: "opencode", path: sentinelDir }]));
+      }).pipe(Effect.provide(capture));
+
+      assert.strictEqual(report.coverage[0]?.status, "partial");
+      assert.strictEqual(report.coverage[0]?.unreadable, 1);
+      assert.isTrue(
+        logs.some(
+          (entry) =>
+            entry.level === "Debug" && entry.text.includes("Source entry could not be read"),
+        ),
+      );
+      assert.isTrue(logs.every((entry) => !entry.text.includes("PRIVATE_SCAN_PATH_SENTINEL")));
+    }).pipe(Effect.provide(runtime)),
+  );
+
+  it.effect("decodes unbranded boundary inputs and rejects invalid project or machine IDs", () =>
+    Effect.gen(function* () {
+      const { root, write } = yield* fixture();
+
+      const file = yield* write("codex/boundary.jsonl", [
+        ...session("boundary", root, [codexUsage("10:00:00")]),
+      ]);
+
+      const ledger = yield* Ledger;
+
+      const report = yield* ledger.report({
+        since: "2026-09-01",
+        until: "2026-09-30",
+        timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
+        sources: [{ provider: "codex", path: file, project: "  Client A  " }],
+        projects: [],
+        pricing: prices,
+      });
+
+      assert.strictEqual(report.rows[0]?.project, "Client A");
+
+      const badProject = yield* ledger
+        .report({
+          since: "2026-09-01",
+          until: "2026-09-30",
+          timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
+          sources: [{ provider: "codex", path: file, project: "   " }],
+          projects: [],
+          pricing: prices,
+        })
+        .pipe(Effect.flip);
+
+      assert.strictEqual(badProject._tag, "@token-ledger/core/InvalidRequest");
+
+      const badMachine = yield* ledger
+        .syncPayload(
+          {
+            since: "2026-09-01",
+            until: "2026-09-30",
+            timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
+            sources: [{ provider: "codex", path: file }],
+            projects: [],
+            pricing: prices,
+          },
+          { machine: { id: "not-a-uuid", label: "test" }, version: "0.0.0" },
+        )
+        .pipe(Effect.flip);
+
+      assert.strictEqual(badMachine._tag, "@token-ledger/core/InvalidRequest");
     }).pipe(Effect.provide(runtime)),
   );
 });
