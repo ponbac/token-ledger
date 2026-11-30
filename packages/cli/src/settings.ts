@@ -1,14 +1,29 @@
 import { randomUUID } from "node:crypto";
 import { homedir, hostname } from "node:os";
 
+import { platformCause, schemaCause } from "@token-ledger/core/errors";
 import { PricingBasis, Provider } from "@token-ledger/core/model";
 import { SyncMachine } from "@token-ledger/core/sync";
-import { Config, Effect, FileSystem, Match, Option, Path, type Redacted, Schema } from "effect";
+import {
+  Config,
+  Effect,
+  FileSystem,
+  Match,
+  Option,
+  Path,
+  Predicate,
+  type Redacted,
+  Schema,
+} from "effect";
 
 /** Per-user settings could not be read, decoded, or saved; never contains the token. */
-export class SettingsError extends Schema.TaggedError<SettingsError>()("SettingsError", {
-  message: Schema.String,
-}) {}
+export class SettingsError extends Schema.TaggedError<SettingsError>()(
+  "@token-ledger/cli/SettingsError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -72,10 +87,27 @@ export const loadMachine = Effect.fn("Settings.loadMachine")(function* (director
 
   const read = fs.readFileString(file).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(SyncMachine))),
-    Effect.mapError(() => new SettingsError({ message: `Cannot read ${file}; fix or remove it.` })),
+    Effect.mapError(
+      (error) =>
+        new SettingsError({
+          message: `Cannot read ${file}; fix or remove it.`,
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.loadMachine.read", error)
+            : schemaCause("Settings.loadMachine.read", error),
+        }),
+    ),
   );
 
-  if (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true))) return yield* read;
+  if (
+    yield* fs.exists(file).pipe(
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Assuming machine.json exists after stat error", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as(true)),
+      ),
+    )
+  )
+    return yield* read;
 
   const machine = yield* SyncMachine.makeEffect({
     id: randomUUID(),
@@ -108,7 +140,15 @@ export const loadMachine = Effect.fn("Settings.loadMachine")(function* (director
     );
   }).pipe(
     Effect.scoped,
-    Effect.mapError(() => new SettingsError({ message: `Cannot create ${file}.` })),
+    Effect.mapError(
+      (error) =>
+        new SettingsError({
+          message: `Cannot create ${file}.`,
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.loadMachine.create", error)
+            : schemaCause("Settings.loadMachine.create", error),
+        }),
+    ),
   );
 
   return created ? machine : yield* read;
@@ -119,13 +159,32 @@ export const loadSyncSettings = Effect.fn("Settings.loadSync")(function* (direct
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(directory, "sync.json");
-  const failure = new SettingsError({ message: `Cannot read or decode ${file}.` });
+  const message = `Cannot read or decode ${file}.`;
 
-  if (!(yield* fs.exists(file).pipe(Effect.mapError(() => failure)))) return {};
+  if (
+    !(yield* fs.exists(file).pipe(
+      Effect.mapError(
+        (error) =>
+          new SettingsError({
+            message,
+            cause: platformCause("Settings.loadSync.exists", error),
+          }),
+      ),
+    ))
+  )
+    return {};
 
   return yield* fs.readFileString(file).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(SyncSettings))),
-    Effect.mapError(() => failure),
+    Effect.mapError(
+      (error) =>
+        new SettingsError({
+          message,
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.loadSync.read", error)
+            : schemaCause("Settings.loadSync.decode", error),
+        }),
+    ),
   );
 });
 
@@ -160,7 +219,15 @@ export const saveSyncSettings = Effect.fn("Settings.saveSync")(function* (
     yield* fs.rename(temporary, file);
   }).pipe(
     Effect.scoped,
-    Effect.mapError(() => new SettingsError({ message: `Cannot save ${file}.` })),
+    Effect.mapError(
+      (error) =>
+        new SettingsError({
+          message: `Cannot save ${file}.`,
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.saveSync", error)
+            : schemaCause("Settings.saveSync", error),
+        }),
+    ),
   );
 
   return file;
@@ -200,7 +267,17 @@ export const loadRepricing = Effect.fn("Settings.loadRepricing")(function* (dire
   return yield* fs.readFileString(path.join(directory, "repricing.json")).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Repricing))),
     Effect.map((repricing): ReadonlyArray<CompletedReprice> => repricing.completed),
-    Effect.orElseSucceed((): ReadonlyArray<CompletedReprice> => []),
+    Effect.catchReason("PlatformError", "NotFound", () =>
+      Effect.succeed<ReadonlyArray<CompletedReprice>>([]),
+    ),
+    Effect.catchTag(["PlatformError", "SchemaError"], (error) =>
+      Effect.logDebug(
+        "Ignoring unreadable repricing.json",
+        Predicate.isTagged(error, "PlatformError")
+          ? platformCause("Settings.loadRepricing", error)
+          : schemaCause("Settings.loadRepricing", error),
+      ).pipe(Effect.as<ReadonlyArray<CompletedReprice>>([])),
+    ),
   );
 });
 
@@ -237,7 +314,13 @@ export const saveRepricing = Effect.fn("Settings.saveRepricing")(function* (
     Effect.scoped,
     // Sync output names no local paths beyond the settings directory's own files.
     Effect.mapError(
-      () => new SettingsError({ message: "Cannot save repricing.json in the settings directory." }),
+      (error) =>
+        new SettingsError({
+          message: "Cannot save repricing.json in the settings directory.",
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.saveRepricing", error)
+            : schemaCause("Settings.saveRepricing", error),
+        }),
     ),
   );
 });
@@ -257,7 +340,15 @@ export const scheduleSettled = Effect.fn("Settings.scheduleSettled")(function* (
   return yield* fs.readFileString(path.join(directory, "schedule.json")).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ScheduleSettings))),
     Effect.as(true),
-    Effect.orElseSucceed(() => false),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+    Effect.catchTag(["PlatformError", "SchemaError"], (error) =>
+      Effect.logDebug(
+        "Ignoring unreadable schedule.json",
+        Predicate.isTagged(error, "PlatformError")
+          ? platformCause("Settings.scheduleSettled", error)
+          : schemaCause("Settings.scheduleSettled", error),
+      ).pipe(Effect.as(false)),
+    ),
   );
 });
 
@@ -275,7 +366,13 @@ export const settleSchedule = Effect.fn("Settings.settleSchedule")(function* (di
     yield* fs.writeFileString(path.join(directory, "schedule.json"), `${serialized}\n`);
   }).pipe(
     Effect.mapError(
-      () => new SettingsError({ message: "Cannot save schedule.json in the settings directory." }),
+      (error) =>
+        new SettingsError({
+          message: "Cannot save schedule.json in the settings directory.",
+          cause: Predicate.isTagged(error, "PlatformError")
+            ? platformCause("Settings.settleSchedule", error)
+            : schemaCause("Settings.settleSchedule", error),
+        }),
     ),
   );
 });

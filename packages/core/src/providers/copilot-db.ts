@@ -1,11 +1,15 @@
 import { Effect, Option, Schema } from "effect";
 
+import { schemaCause, sqliteCause } from "../errors.ts";
 import { CopilotAttributes } from "./copilot.ts";
 
 /** A Copilot span database could not be read or decoded; never contains database payloads. */
 export class CopilotDatabaseError extends Schema.TaggedError<CopilotDatabaseError>()(
-  "CopilotDatabaseError",
-  { message: Schema.String },
+  "@token-ledger/core/CopilotDatabaseError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
 ) {}
 
 const Row = Schema.Struct({
@@ -16,19 +20,25 @@ const Row = Schema.Struct({
   attributes_json: Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 });
 
-const databaseError = () =>
-  new CopilotDatabaseError({ message: "Cannot read the Copilot span database." });
+const sqliteDatabaseError = (operation: string) => (cause: unknown) =>
+  new CopilotDatabaseError({
+    message: "Cannot read the Copilot span database.",
+    cause: sqliteCause(operation, cause),
+  });
 
 /** Reads only accounting attributes from a VS Code agent-traces.db snapshot, without modifying it. */
 export const copilotDatabaseLines = Effect.fn("Copilot.readDatabase")(function* (file: string) {
   return yield* Effect.gen(function* () {
     const { DatabaseSync } = yield* Effect.tryPromise({
       try: () => import("node:sqlite"),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Copilot.readDatabase.import"),
     });
 
     const db = yield* Effect.acquireRelease(
-      Effect.try({ try: () => new DatabaseSync(file, { readOnly: true }), catch: databaseError }),
+      Effect.try({
+        try: () => new DatabaseSync(file, { readOnly: true }),
+        catch: sqliteDatabaseError("Copilot.readDatabase.open"),
+      }),
       (connection) => Effect.sync(() => connection.close()),
     );
 
@@ -44,11 +54,17 @@ export const copilotDatabaseLines = Effect.fn("Copilot.readDatabase")(function* 
         FROM spans s ORDER BY end_time_ms, span_id
       `)
           .all(...keys),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Copilot.readDatabase.query"),
     });
 
     const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(Row))(rows).pipe(
-      Effect.mapError(databaseError),
+      Effect.mapError(
+        (error) =>
+          new CopilotDatabaseError({
+            message: "Cannot read the Copilot span database.",
+            cause: schemaCause("Copilot.readDatabase.decode", error),
+          }),
+      ),
     );
 
     return decoded.map((row) =>

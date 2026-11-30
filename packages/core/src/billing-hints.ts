@@ -1,10 +1,12 @@
 import { Effect, FileSystem, Path, Predicate, Result, Schema } from "effect";
+import { platformCause, schemaCause } from "./errors.ts";
 
 /** Hint failures preserve stored Copilot usage without exposing local log contents. */
 export class BillingHintsError extends Schema.TaggedError<BillingHintsError>()(
-  "BillingHintsError",
+  "@token-ledger/core/BillingHintsError",
   {
     message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {}
 
@@ -39,7 +41,10 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
     if (!location.required && Predicate.isTagged(entries.failure.reason, "NotFound"))
       return new Map<string, ChatgptRequest>();
 
-    return yield* new BillingHintsError({ message: "Cannot read the billing hints directory." });
+    return yield* new BillingHintsError({
+      message: "Cannot read the billing hints directory.",
+      cause: platformCause("BillingHints.readDirectory", entries.failure),
+    });
   }
 
   const repositories = new Map<string, Set<string>>();
@@ -47,13 +52,15 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
   for (const entry of entries.success.toSorted()) {
     if (!entry.endsWith(".jsonl")) continue;
 
-    const contents = yield* fs
-      .readFileString(path.join(location.directory, entry))
-      .pipe(
-        Effect.mapError(
-          () => new BillingHintsError({ message: `Cannot read ${JSON.stringify(entry)}.` }),
-        ),
-      );
+    const contents = yield* fs.readFileString(path.join(location.directory, entry)).pipe(
+      Effect.mapError(
+        (error) =>
+          new BillingHintsError({
+            message: `Cannot read ${JSON.stringify(entry)}.`,
+            cause: platformCause("BillingHints.readFile", error),
+          }),
+      ),
+    );
 
     let lineNumber = 0;
 
@@ -66,9 +73,10 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
       // complete hint, the next sync repairs the route by replacing the same window.
       const hint = yield* Schema.decodeEffect(Hint)(line).pipe(
         Effect.mapError(
-          () =>
+          (error) =>
             new BillingHintsError({
               message: `Invalid row in ${JSON.stringify(entry)} at line ${lineNumber}.`,
+              cause: schemaCause("BillingHints.decodeRow", error),
             }),
         ),
       );

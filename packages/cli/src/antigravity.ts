@@ -160,7 +160,14 @@ export const antigravitySources = Effect.fn("Antigravity.discover")(function* (
   const seen = new Set<string>();
 
   for (const candidate of [...found, ...preservedErrors]) {
-    const key = yield* fs.realPath(candidate).pipe(Effect.orElseSucceed(() => candidate));
+    const key = yield* fs.realPath(candidate).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(candidate)),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.logDebug("Using lexical path after realPath failure", {
+          reason: error.reason._tag,
+        }).pipe(Effect.as(candidate)),
+      ),
+    );
 
     if (seen.has(key)) continue;
     seen.add(key);

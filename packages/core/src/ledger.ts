@@ -17,6 +17,7 @@ import {
 
 import { type InstantRange, dayWindow } from "./calendar.ts";
 import { type ChatgptRequest, readBillingHints } from "./billing-hints.ts";
+import { safeCause, schemaCause } from "./errors.ts";
 import {
   type Coverage,
   type Day,
@@ -83,9 +84,13 @@ const modifiedSlack = 36 * 60 * 60 * 1000;
 const historyFloor = Date.UTC(2020, 0, 1);
 
 /** Invalid report windows or paths, with no provider payloads in the error. */
-export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("InvalidRequest", {
-  message: Schema.String,
-}) {}
+export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()(
+  "@token-ledger/core/InvalidRequest",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /** A sync payload reaching back to the first usage found, and the local day it starts on. */
 export interface HistoryPayload {
@@ -154,10 +159,11 @@ export class Ledger extends Context.Service<
       const decode = Effect.fn("Ledger.decode")(function* (input: ReportRequest) {
         const request = yield* Schema.decodeEffect(ReportRequest)(input).pipe(
           Effect.mapError(
-            () =>
+            (error) =>
               new InvalidRequest({
                 message:
                   "Expected an ordered inclusive day window, a named time zone, and valid sources, mappings, and prices.",
+                cause: schemaCause("Ledger.decode", error),
               }),
           ),
         );
@@ -401,6 +407,7 @@ export class Ledger extends Context.Service<
                 catch: () =>
                   new AntigravityDatabaseError({
                     message: "Cannot decode the Antigravity database.",
+                    cause: safeCause({ operation: "Ledger.antigravity.parse", kind: "ParseError" }),
                   }),
               });
 
@@ -485,7 +492,7 @@ export class Ledger extends Context.Service<
             }).pipe(Effect.result);
 
             if (Result.isFailure(result)) {
-              if (Predicate.isTagged(result.failure, "RepositoryHistoryError"))
+              if (Predicate.isTagged(result.failure, "@token-ledger/core/RepositoryHistoryError"))
                 return yield* result.failure;
 
               if (
@@ -650,9 +657,10 @@ export class Ledger extends Context.Service<
           coverage,
         }).pipe(
           Effect.mapError(
-            () =>
+            (error) =>
               new InvalidRequest({
                 message: "Report data must satisfy the usage report contract.",
+                cause: schemaCause("Ledger.report", error),
               }),
           ),
         );
@@ -668,9 +676,10 @@ export class Ledger extends Context.Service<
 
         const client = yield* Schema.decodeEffect(SyncClient)(clientInput).pipe(
           Effect.mapError(
-            () =>
+            (error) =>
               new InvalidRequest({
                 message: "Expected a machine UUID and label and a client version.",
+                cause: schemaCause("Ledger.payloadFrom.client", error),
               }),
           ),
         );
@@ -736,9 +745,10 @@ export class Ledger extends Context.Service<
           snapshotAt: DateTime.formatIso(DateTime.makeUnsafe(snapshotAt)),
         }).pipe(
           Effect.mapError(
-            () =>
+            (error) =>
               new InvalidRequest({
                 message: "Report data must satisfy the sync payload contract.",
+                cause: schemaCause("Ledger.payloadFrom.payload", error),
               }),
           ),
         );

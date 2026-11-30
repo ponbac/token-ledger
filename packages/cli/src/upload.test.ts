@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { RepricePayload, SyncPayload } from "@token-ledger/core/sync";
-import { DateTime, Effect, Fiber, Option, Predicate, Redacted, Result } from "effect";
+import { DateTime, Effect, Fiber, Option, Predicate, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import {
   HttpClient,
@@ -9,7 +9,14 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
-import { hasUploaded, reprice, repricingStatus, upload } from "./upload.ts";
+import {
+  RepricingUnavailable,
+  SyncUnreachable,
+  hasUploaded,
+  reprice,
+  repricingStatus,
+  upload,
+} from "./upload.ts";
 
 const payload = SyncPayload.make({
   version: 1,
@@ -97,14 +104,13 @@ describe("hasUploaded", () => {
         () => new Response("<html>", { status: 200 }),
         () => null,
       ]) {
-        const outcome = yield* hasUploaded(new URL("https://toki.example"), token, id).pipe(
+        const failure = yield* hasUploaded(new URL("https://toki.example"), token, id).pipe(
           Effect.provideService(HttpClient.HttpClient, server(respond).client),
-          Effect.result,
+          Effect.flip,
         );
 
-        assert.isTrue(
-          Result.isFailure(outcome) && Predicate.isTagged(outcome.failure, "SyncUnreachable"),
-        );
+        assert.strictEqual(failure._tag, "@token-ledger/cli/SyncUnreachable");
+        assert.isDefined(failure.cause);
       }
     }),
   );
@@ -147,25 +153,31 @@ describe("upload", () => {
   it.effect("classifies refusals, without retrying them, so each maps to its own exit code", () =>
     Effect.gen(function* () {
       for (const [response, tag] of [
-        [new Response(null, { status: 401 }), "SyncUnauthorized"],
-        [new Response(null, { status: 403 }), "SyncUnauthorized"],
+        [new Response(null, { status: 401 }), "@token-ledger/cli/SyncUnauthorized"],
+        [new Response(null, { status: 403 }), "@token-ledger/cli/SyncUnauthorized"],
         // A newer snapshot from this machine is stored; resending this one cannot succeed.
-        [Response.json({}, { status: 409 }), "SyncSuperseded"],
-        [Response.json({ supportedVersions: [2] }, { status: 422 }), "SyncUnsupportedVersion"],
-        [Response.json({ supportedVersions: [1] }, { status: 422 }), "SyncRejected"],
-        [new Response(null, { status: 422 }), "SyncRejected"],
-        [new Response(null, { status: 400 }), "SyncRejected"],
+        [Response.json({}, { status: 409 }), "@token-ledger/cli/SyncSuperseded"],
+        [
+          Response.json({ supportedVersions: [2] }, { status: 422 }),
+          "@token-ledger/cli/SyncUnsupportedVersion",
+        ],
+        [
+          Response.json({ supportedVersions: [1] }, { status: 422 }),
+          "@token-ledger/cli/SyncRejected",
+        ],
+        [new Response(null, { status: 422 }), "@token-ledger/cli/SyncRejected"],
+        [new Response(null, { status: 400 }), "@token-ledger/cli/SyncRejected"],
       ] as const) {
         const { client, requests } = server(() => response.clone());
 
-        const result = yield* upload(new URL("https://toki.example"), token, payload).pipe(
+        const failure = yield* upload(new URL("https://toki.example"), token, payload).pipe(
           Effect.provideService(HttpClient.HttpClient, client),
-          Effect.result,
+          Effect.flip,
         );
 
-        assert.isTrue(Result.isFailure(result) && Predicate.isTagged(result.failure, tag), tag);
+        assert.strictEqual(failure._tag, tag, tag);
         assert.strictEqual(requests.length, 1, tag);
-        assert.notInclude(JSON.stringify(result), "toki_fixture");
+        assert.notInclude(JSON.stringify(failure), "toki_fixture");
       }
     }),
   );
@@ -188,31 +200,96 @@ describe("upload", () => {
 
       const failed = yield* upload(new URL("https://toki.example"), token, payload).pipe(
         Effect.provideService(HttpClient.HttpClient, down.client),
-        Effect.result,
+        Effect.flip,
         Effect.forkChild,
       );
 
       yield* TestClock.adjust("1 minute");
-      const result = yield* Fiber.join(failed);
-      assert.isTrue(
-        Result.isFailure(result) && Predicate.isTagged(result.failure, "SyncUnreachable"),
-      );
+      const failure = yield* Fiber.join(failed);
+      assert.strictEqual(failure._tag, "@token-ledger/cli/SyncUnreachable");
+      assert.isDefined(failure.cause);
       assert.strictEqual(down.requests.length, 4);
 
       const unavailable = server(() => new Response(null, { status: 503 }));
 
       const overloaded = yield* upload(new URL("https://toki.example"), token, payload).pipe(
         Effect.provideService(HttpClient.HttpClient, unavailable.client),
-        Effect.result,
+        Effect.flip,
         Effect.forkChild,
       );
 
       yield* TestClock.adjust("1 minute");
       const outage = yield* Fiber.join(overloaded);
-      assert.isTrue(
-        Result.isFailure(outage) && Predicate.isTagged(outage.failure, "SyncUnreachable"),
-      );
+      assert.strictEqual(outage._tag, "@token-ledger/cli/SyncUnreachable");
+      assert.isDefined(outage.cause);
       assert.strictEqual(unavailable.requests.length, 4);
+    }),
+  );
+
+  it.effect("carries allowlisted HTTP cause metadata without exposing nested secrets", () =>
+    Effect.gen(function* () {
+      const sentinel = "SENTINEL_SECRET_BEARER_TOKEN_12345";
+      const secretToken = Redacted.make(sentinel);
+
+      const leakingClient = HttpClient.make((request) =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              cause: new Error(`transport failed with Authorization: Bearer ${sentinel}`),
+            }),
+          }),
+        ),
+      );
+
+      const uploadFiber = yield* upload(new URL("https://toki.example"), secretToken, payload).pipe(
+        Effect.provideService(HttpClient.HttpClient, leakingClient),
+        Effect.flip,
+        Effect.forkChild,
+      );
+
+      yield* TestClock.adjust("1 minute");
+      const uploadFailure = yield* Fiber.join(uploadFiber);
+      assert.strictEqual(uploadFailure._tag, "@token-ledger/cli/SyncUnreachable");
+
+      if (!Predicate.isTagged(uploadFailure, "@token-ledger/cli/SyncUnreachable")) return;
+
+      assert.deepStrictEqual(uploadFailure.cause, {
+        operation: "Sync.upload",
+        kind: "HttpClientError",
+        reason: "TransportError",
+      });
+      assert.notInclude(
+        JSON.stringify(Schema.encodeSync(SyncUnreachable)(uploadFailure)),
+        sentinel,
+      );
+
+      const repriceFiber = yield* repricingStatus(
+        new URL("https://toki.example"),
+        secretToken,
+        payload.machine.id,
+        "token-ledger-pricing@1;copilot-rates@2026-10-24;litellm@tiers",
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, leakingClient),
+        Effect.flip,
+        Effect.forkChild,
+      );
+
+      yield* TestClock.adjust("1 minute");
+      const repriceFailure = yield* Fiber.join(repriceFiber);
+      assert.strictEqual(repriceFailure._tag, "@token-ledger/cli/RepricingUnavailable");
+
+      if (!Predicate.isTagged(repriceFailure, "@token-ledger/cli/RepricingUnavailable")) return;
+
+      assert.deepStrictEqual(repriceFailure.cause, {
+        operation: "Sync.repricing",
+        kind: "HttpClientError",
+        reason: "TransportError",
+      });
+      assert.notInclude(
+        JSON.stringify(Schema.encodeSync(RepricingUnavailable)(repriceFailure)),
+        sentinel,
+      );
     }),
   );
 
@@ -237,7 +314,7 @@ describe("upload", () => {
 
         const failed = yield* upload(new URL("https://toki.example"), token, payload).pipe(
           Effect.provideService(HttpClient.HttpClient, client),
-          Effect.result,
+          Effect.flip,
           Effect.forkChild,
         );
 
@@ -245,10 +322,9 @@ describe("upload", () => {
         assert.strictEqual(signals.length, 4, `stalled ${status} body`);
         assert.isTrue(signals.every((signal) => signal.aborted));
 
-        const result = yield* Fiber.join(failed);
-        assert.isTrue(
-          Result.isFailure(result) && Predicate.isTagged(result.failure, "SyncUnreachable"),
-        );
+        const failure = yield* Fiber.join(failed);
+        assert.strictEqual(failure._tag, "@token-ledger/cli/SyncUnreachable");
+        assert.isDefined(failure.cause);
       }
     }),
   );
@@ -360,18 +436,16 @@ describe("repricing", () => {
       ]) {
         const refusing = server(respond);
 
-        const outcome = yield* repricingStatus(
+        const failure = yield* repricingStatus(
           new URL("https://toki.example"),
           token,
           id,
           basis,
-        ).pipe(Effect.provideService(HttpClient.HttpClient, refusing.client), Effect.result);
+        ).pipe(Effect.provideService(HttpClient.HttpClient, refusing.client), Effect.flip);
 
-        assert.isTrue(
-          Result.isFailure(outcome) && Predicate.isTagged(outcome.failure, "RepricingRefused"),
-        );
+        assert.strictEqual(failure._tag, "@token-ledger/cli/RepricingRefused");
         assert.strictEqual(refusing.requests.length, 1);
-        assert.notInclude(JSON.stringify(outcome), "toki_fixture");
+        assert.notInclude(JSON.stringify(failure), "toki_fixture");
       }
     }),
   );
@@ -418,16 +492,15 @@ describe("repricing", () => {
 
       const failing = yield* reprice(new URL("https://toki.example"), token, id, repricing).pipe(
         Effect.provideService(HttpClient.HttpClient, down.client),
-        Effect.result,
+        Effect.flip,
         Effect.forkChild,
       );
 
       yield* TestClock.adjust("5 minutes");
-      const failed = yield* Fiber.join(failing);
+      const failure = yield* Fiber.join(failing);
 
-      assert.isTrue(
-        Result.isFailure(failed) && Predicate.isTagged(failed.failure, "RepricingUnavailable"),
-      );
+      assert.strictEqual(failure._tag, "@token-ledger/cli/RepricingUnavailable");
+      assert.isDefined(failure.cause);
       assert.strictEqual(down.requests.length, 4);
     }),
   );

@@ -1,9 +1,14 @@
 import { Effect, Schema } from "effect";
 
+import { schemaCause, sqliteCause } from "../errors.ts";
+
 /** An OpenCode database could not be read or holds no messages; never contains database payloads. */
 export class OpencodeDatabaseError extends Schema.TaggedError<OpencodeDatabaseError>()(
-  "OpencodeDatabaseError",
-  { message: Schema.String },
+  "@token-ledger/core/OpencodeDatabaseError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
 ) {}
 
 /** `opencode.db`, or a release channel's `opencode-<channel>.db`; not its WAL or shared memory. */
@@ -13,8 +18,17 @@ const Names = Schema.Array(Schema.Struct({ name: Schema.String }));
 
 const Lines = Schema.Array(Schema.Struct({ line: Schema.String }));
 
-const databaseError = () =>
-  new OpencodeDatabaseError({ message: "Cannot read the OpenCode database." });
+const sqliteDatabaseError = (operation: string) => (cause: unknown) =>
+  new OpencodeDatabaseError({
+    message: "Cannot read the OpenCode database.",
+    cause: sqliteCause(operation, cause),
+  });
+
+const schemaDatabaseError = (operation: string) => (error: Schema.SchemaError) =>
+  new OpencodeDatabaseError({
+    message: "Cannot read the OpenCode database.",
+    cause: schemaCause(operation, error),
+  });
 
 /** A `$.tokens` object holding only OpenCode's token counts, whatever else the message stores. */
 const tokens = (data: string) => `json_object(
@@ -41,14 +55,14 @@ export const opencodeDatabaseLines = Effect.fn("Opencode.readDatabase")(function
   return yield* Effect.gen(function* () {
     const { DatabaseSync } = yield* Effect.tryPromise({
       try: () => import("node:sqlite"),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Opencode.readDatabase.import"),
     });
 
     const db = yield* Effect.acquireRelease(
       Effect.try({
         // OpenCode may be writing; wait briefly for its lock rather than failing at once.
         try: () => new DatabaseSync(file, { readOnly: true, timeout: 5000 }),
-        catch: databaseError,
+        catch: sqliteDatabaseError("Opencode.readDatabase.open"),
       }),
       (connection) => Effect.sync(() => connection.close()),
     );
@@ -60,10 +74,10 @@ export const opencodeDatabaseLines = Effect.fn("Opencode.readDatabase")(function
             "SELECT t.name || '.' || c.name AS name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'",
           )
           .all(),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Opencode.readDatabase.columns"),
     }).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Names)),
-      Effect.mapError(databaseError),
+      Effect.catchTag("SchemaError", schemaDatabaseError("Opencode.readDatabase.columns")),
       Effect.map((rows) => new Set(rows.map((row) => row.name))),
     );
 
@@ -134,11 +148,11 @@ export const opencodeDatabaseLines = Effect.fn("Opencode.readDatabase")(function
         db
           .prepare(`${queries.join(" UNION ALL ")} ORDER BY created, id`)
           .all(...queries.flatMap(() => [since, until])),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Opencode.readDatabase.query"),
     });
 
     const decoded = yield* Schema.decodeUnknownEffect(Lines)(rows).pipe(
-      Effect.mapError(databaseError),
+      Effect.mapError(schemaDatabaseError("Opencode.readDatabase.decode")),
     );
 
     return decoded.map((row) => row.line);

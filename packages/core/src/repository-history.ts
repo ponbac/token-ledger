@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 
 import { Effect, FileSystem, Option, Path, Predicate, Schema } from "effect";
+import { platformCause, schemaCause } from "./errors.ts";
 import type { ReportRequest } from "./model.ts";
 
 /** Local repository history could not be read or saved; uploading would risk losing attribution. */
 export class RepositoryHistoryError extends Schema.TaggedError<RepositoryHistoryError>()(
-  "RepositoryHistoryError",
-  { message: Schema.String },
+  "@token-ledger/core/RepositoryHistoryError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
 ) {}
 
 const Entry = Schema.Struct({
@@ -62,12 +66,17 @@ export const repositoryHistory = Effect.fn("RepositoryHistory.open")(function* (
           : Schema.decodeEffect(Schema.fromJsonString(Entry))(text),
       ),
       Effect.mapError(
-        () =>
+        (error) =>
           new RepositoryHistoryError({
             message: `Cannot read repository history at ${file}. Fix its permissions or repair its contents before syncing. If it is damaged beyond repair, remove only this file; attribution for that deleted directory will then be unknown until restored.`,
+            cause: Predicate.isTagged(error, "PlatformError")
+              ? platformCause("RepositoryHistory.read", error)
+              : schemaCause("RepositoryHistory.read", error),
           }),
       ),
-      Effect.catchTag("RepositoryHistoryError", (error) => recover(error).pipe(Effect.as(null))),
+      Effect.catchTag("@token-ledger/core/RepositoryHistoryError", (error) =>
+        recover(error).pipe(Effect.as(null)),
+      ),
     );
 
     loaded.set(key, saved);
@@ -96,12 +105,15 @@ export const repositoryHistory = Effect.fn("RepositoryHistory.open")(function* (
     }).pipe(
       Effect.scoped,
       Effect.mapError(
-        () =>
+        (error) =>
           new RepositoryHistoryError({
             message: `Cannot save repository history in ${directory}.${config?.required ? " Sync stopped to preserve attribution." : ""}`,
+            cause: Predicate.isTagged(error, "PlatformError")
+              ? platformCause("RepositoryHistory.save", error)
+              : schemaCause("RepositoryHistory.save", error),
           }),
       ),
-      Effect.catchTag("RepositoryHistoryError", recover),
+      Effect.catchTag("@token-ledger/core/RepositoryHistoryError", recover),
     );
   });
 

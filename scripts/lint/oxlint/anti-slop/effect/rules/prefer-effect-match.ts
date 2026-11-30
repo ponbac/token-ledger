@@ -16,7 +16,9 @@ export const preferEffectMatchRule = defineRule({
 	},
 	createOnce(context) {
 		const isLiteral = (node: ESTree.Node): boolean =>
-			node.type === "Literal" ||
+			(node.type === "Literal" &&
+				typeof node.value !== "boolean" &&
+				node.value !== null) ||
 			(node.type === "TemplateLiteral" && node.expressions.length === 0);
 
 		const comparedValue = (node: ESTree.Expression): string | undefined => {
@@ -33,14 +35,20 @@ export const preferEffectMatchRule = defineRule({
 
 		return {
 			ConditionalExpression(node) {
-				if (node.parent?.type === "ConditionalExpression") return;
 				const value = comparedValue(node.test);
 				if (value === undefined) return;
+				if (
+					node.parent?.type === "ConditionalExpression" &&
+					node.parent.alternate === node &&
+					comparedValue(node.parent.test) === value
+				) {
+					return;
+				}
 
 				let alternate = node.alternate;
 				let literalChecks = 1;
 				while (alternate.type === "ConditionalExpression") {
-					if (comparedValue(alternate.test) !== value) return;
+					if (comparedValue(alternate.test) !== value) break;
 					literalChecks += 1;
 					alternate = alternate.alternate;
 				}

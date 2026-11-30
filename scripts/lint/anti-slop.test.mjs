@@ -273,6 +273,18 @@ await test("all five Effect rules reject their production targets", () => {
       'Effect.catch((error) => error._tag === "Missing" ? recover(error) : Effect.fail(error));',
     ],
     ["prefer-effect-match", 'export const value = kind === "a" ? 1 : kind === "b" ? 2 : 3;'],
+    [
+      "prefer-effect-match",
+      'export const mixedNull = (x: string | null) => (x === null ? 0 : x === "a" ? 1 : x === "b" ? 2 : 3);',
+    ],
+    [
+      "prefer-effect-match",
+      'export const trailingNull = (x: string | null) => (x === "a" ? 1 : x === "b" ? 2 : x === null ? 3 : 4);',
+    ],
+    [
+      "prefer-effect-match",
+      'export const mixedBool = (ready: boolean, kind: string) => (ready === true ? 0 : kind === "a" ? 1 : kind === "b" ? 2 : 3);',
+    ],
   ];
 
   for (const [rule, source] of cases) {
@@ -282,6 +294,25 @@ await test("all five Effect rules reject their production targets", () => {
 
     assert.equal(result.status, 1);
     assert.ok(result.output.includes(`anti-slop-effect(${rule})`), result.output);
+  }
+
+  for (const allowed of [
+    "export const flagCheck = (ready: boolean) => (ready === true ? 1 : ready === false ? 2 : 3);",
+    "export const nullCheck = (value: string | null) => (value === null ? 0 : value !== null ? 1 : 2);",
+    'export const singleWithNull = (value: string | null) => (value === "a" ? 1 : value === null ? 2 : 3);',
+    [
+      "export const guard = (status: number) => {",
+      "  if (status === 401) return 1;",
+      "",
+      "  if (status === 403) return 2;",
+      "",
+      "  return 3;",
+      "};",
+    ].join("\n"),
+  ]) {
+    const result = lint(allowed);
+
+    assert.equal(result.status, 0, result.output);
   }
 });
 

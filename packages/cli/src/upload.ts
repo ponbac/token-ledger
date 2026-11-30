@@ -1,47 +1,88 @@
+import { type SafeCause, safeCause, schemaCause } from "@token-ledger/core/errors";
 import type { PricingBasis } from "@token-ledger/core/model";
 import { RepricePayload, SyncPayload } from "@token-ledger/core/sync";
 import {
+  type Cause,
   type Duration,
   Effect,
-  Match,
   Option,
   Predicate,
   type Redacted,
   Schedule,
   Schema,
 } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  type HttpClientError,
+  HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
+
+/** Allowlisted HTTP/timeout failure metadata; never carries request headers, tokens, or raw causes. */
+function httpCause(
+  operation: string,
+  error: HttpClientError.HttpClientError | Cause.TimeoutError,
+): SafeCause {
+  if (Predicate.isTagged(error, "TimeoutError")) {
+    return { operation, kind: "TimeoutError" };
+  }
+
+  const base = {
+    operation,
+    kind: "HttpClientError",
+    reason: error.reason._tag,
+  };
+
+  return error.response === undefined ? base : { ...base, status: error.response.status };
+}
 
 /** The server was unreachable, too slow, or temporarily failing after retries; a later run may succeed. */
-export class SyncUnreachable extends Schema.TaggedError<SyncUnreachable>()("SyncUnreachable", {
-  message: Schema.String,
-}) {}
+export class SyncUnreachable extends Schema.TaggedError<SyncUnreachable>()(
+  "@token-ledger/cli/SyncUnreachable",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /** The server refused the API token (401) or this machine for this user (403). */
-export class SyncUnauthorized extends Schema.TaggedError<SyncUnauthorized>()("SyncUnauthorized", {
-  status: Schema.Finite,
-  message: Schema.String,
-}) {}
+export class SyncUnauthorized extends Schema.TaggedError<SyncUnauthorized>()(
+  "@token-ledger/cli/SyncUnauthorized",
+  {
+    status: Schema.Finite,
+    message: Schema.String,
+  },
+) {}
 
 /** The server and client need compatible payload versions. */
 export class SyncUnsupportedVersion extends Schema.TaggedError<SyncUnsupportedVersion>()(
-  "SyncUnsupportedVersion",
-  { message: Schema.String },
+  "@token-ledger/cli/SyncUnsupportedVersion",
+  {
+    message: Schema.String,
+  },
 ) {}
 
 /**
  * The server already applied an upload from this machine whose scan began later (409), so this
  * one's older snapshot was not stored. The newer upload may cover another window or tools.
  */
-export class SyncSuperseded extends Schema.TaggedError<SyncSuperseded>()("SyncSuperseded", {
-  message: Schema.String,
-}) {}
+export class SyncSuperseded extends Schema.TaggedError<SyncSuperseded>()(
+  "@token-ledger/cli/SyncSuperseded",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** The server rejected the payload or failed to store it. */
-export class SyncRejected extends Schema.TaggedError<SyncRejected>()("SyncRejected", {
-  status: Schema.Finite,
-  message: Schema.String,
-}) {}
+export class SyncRejected extends Schema.TaggedError<SyncRejected>()(
+  "@token-ledger/cli/SyncRejected",
+  {
+    status: Schema.Finite,
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 const Acknowledgement = Schema.Struct({ storedBuckets: Schema.Natural });
 
@@ -73,62 +114,69 @@ const readResponse = Effect.fn("Sync.readResponse")(function* (
   if (status >= 200 && status < 300)
     return yield* HttpClientResponse.schemaBodyJson(Acknowledgement)(response).pipe(
       Effect.map((acknowledgement) => Option.some(acknowledgement.storedBuckets)),
-      Effect.orElseSucceed(() => Option.none<number>()),
+      Effect.catchTag(["HttpClientError", "SchemaError"], (error) =>
+        Effect.logDebug(
+          "Upload acknowledgement omitted or unreadable",
+          Schema.isSchemaError(error)
+            ? schemaCause("Sync.readResponse.acknowledgement", error)
+            : httpCause("Sync.readResponse.acknowledgement", error),
+        ).pipe(Effect.as(Option.none<number>())),
+      ),
     );
 
   if (status >= 500 || status === 408 || status === 429)
     return yield* new SyncUnreachable({
       message: `The server is temporarily unavailable (${status}); try again later.`,
+      cause: safeCause({ operation: "Sync.upload", kind: "HttpStatus", status }),
     });
 
-  return yield* Match.value(status).pipe(
-    Match.when(401, () =>
-      Effect.fail(
-        new SyncUnauthorized({
-          status,
-          message: "The server rejected the API token; create a new one in toki2.",
-        }),
+  if (status === 401)
+    return yield* new SyncUnauthorized({
+      status,
+      message: "The server rejected the API token; create a new one in toki2.",
+    });
+
+  if (status === 403)
+    return yield* new SyncUnauthorized({
+      status,
+      message: "This API token may not upload for this machine ID.",
+    });
+
+  if (status === 409)
+    return yield* new SyncSuperseded({
+      message:
+        "Not stored: superseded by a newer sync from this machine. Run sync again to send this window; if every sync says this, check this machine's clock.",
+    });
+
+  if (status === 422) {
+    const rejection = yield* HttpClientResponse.schemaBodyJson(VersionRejection)(response).pipe(
+      Effect.mapError(
+        (error) =>
+          new SyncRejected({
+            status,
+            message: `The server rejected the upload (${status}).`,
+            cause: Schema.isSchemaError(error)
+              ? schemaCause("Sync.readResponse.versionRejection", error)
+              : httpCause("Sync.readResponse.versionRejection", error),
+          }),
       ),
-    ),
-    Match.when(403, () =>
-      Effect.fail(
-        new SyncUnauthorized({
-          status,
-          message: "This API token may not upload for this machine ID.",
-        }),
-      ),
-    ),
-    Match.when(409, () =>
-      Effect.fail(
-        new SyncSuperseded({
-          message:
-            "Not stored: superseded by a newer sync from this machine. Run sync again to send this window; if every sync says this, check this machine's clock.",
-        }),
-      ),
-    ),
-    Match.when(422, () =>
-      HttpClientResponse.schemaBodyJson(VersionRejection)(response).pipe(
-        Effect.mapError(
-          () =>
-            new SyncRejected({ status, message: `The server rejected the upload (${status}).` }),
-        ),
-        Effect.flatMap((rejection) =>
-          Effect.fail(
-            rejection.supportedVersions.includes(version)
-              ? new SyncRejected({ status, message: `The server rejected the upload (${status}).` })
-              : new SyncUnsupportedVersion({
-                  message: `The server accepts payload versions ${rejection.supportedVersions.join(", ") || "none"}, not ${version}; update Toki or use a compatible token-ledger version.`,
-                }),
-          ),
-        ),
-      ),
-    ),
-    Match.orElse(() =>
-      Effect.fail(
-        new SyncRejected({ status, message: `The server rejected the upload (${status}).` }),
-      ),
-    ),
-  );
+    );
+
+    if (rejection.supportedVersions.includes(version))
+      return yield* new SyncRejected({
+        status,
+        message: `The server rejected the upload (${status}).`,
+      });
+
+    return yield* new SyncUnsupportedVersion({
+      message: `The server accepts payload versions ${rejection.supportedVersions.join(", ") || "none"}, not ${version}; update Toki or use a compatible token-ledger version.`,
+    });
+  }
+
+  return yield* new SyncRejected({
+    status,
+    message: `The server rejected the upload (${status}).`,
+  });
 });
 
 /**
@@ -156,11 +204,16 @@ export const upload = Effect.fn("Sync.upload")(function* (
     Effect.flatMap((response) => readResponse(response, payload.version)),
     Effect.scoped,
     Effect.timeout("60 seconds"),
-    Effect.catchTag(["HttpClientError", "TimeoutError"], () =>
-      Effect.fail(new SyncUnreachable({ message: `Cannot reach ${url.origin}; try again later.` })),
+    Effect.catchTag(
+      ["HttpClientError", "TimeoutError"],
+      (error) =>
+        new SyncUnreachable({
+          message: `Cannot reach ${url.origin}; try again later.`,
+          cause: httpCause("Sync.upload", error),
+        }),
     ),
     Effect.retry({
-      while: Predicate.isTagged("SyncUnreachable"),
+      while: Predicate.isTagged("@token-ledger/cli/SyncUnreachable"),
       schedule: Schedule.exponential("2 seconds"),
       times: 3,
     }),
@@ -183,10 +236,7 @@ export const hasUploaded = Effect.fn("Sync.hasUploaded")(function* (
 ) {
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
   const url = endpoint(server, "ai-usage/machines");
-
-  const unanswered = new SyncUnreachable({
-    message: `Could not ask ${url.origin} whether this machine has uploaded before.`,
-  });
+  const message = `Could not ask ${url.origin} whether this machine has uploaded before.`;
 
   return yield* client
     .execute(
@@ -198,7 +248,15 @@ export const hasUploaded = Effect.fn("Sync.hasUploaded")(function* (
     .pipe(
       Effect.filterOrFail(
         (response) => response.status === 200,
-        () => unanswered,
+        (response) =>
+          new SyncUnreachable({
+            message,
+            cause: safeCause({
+              operation: "Sync.hasUploaded",
+              kind: "HttpStatus",
+              status: response.status,
+            }),
+          }),
       ),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(MachineList)),
       Effect.map(({ machines }) =>
@@ -208,7 +266,16 @@ export const hasUploaded = Effect.fn("Sync.hasUploaded")(function* (
       Effect.timeout("20 seconds"),
       // Another host's answer says nothing about what this server holds.
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.mapError(() => unanswered),
+      Effect.mapError((error) => {
+        if (Predicate.isTagged(error, "@token-ledger/cli/SyncUnreachable")) return error;
+
+        return new SyncUnreachable({
+          message,
+          cause: Schema.isSchemaError(error)
+            ? schemaCause("Sync.hasUploaded", error)
+            : httpCause("Sync.hasUploaded", error),
+        });
+      }),
     );
 });
 
@@ -217,18 +284,25 @@ export const hasUploaded = Effect.fn("Sync.hasUploaded")(function* (
  * failing after retries. The next sync asks again.
  */
 export class RepricingUnavailable extends Schema.TaggedError<RepricingUnavailable>()(
-  "RepricingUnavailable",
-  { message: Schema.String },
+  "@token-ledger/cli/RepricingUnavailable",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
 ) {}
 
 /**
  * The server refused a repricing request, or answered with something other than its own reply,
  * as a server without repricing does (404). Sending it again in this run cannot succeed.
  */
-export class RepricingRefused extends Schema.TaggedError<RepricingRefused>()("RepricingRefused", {
-  status: Schema.Finite,
-  message: Schema.String,
-}) {}
+export class RepricingRefused extends Schema.TaggedError<RepricingRefused>()(
+  "@token-ledger/cli/RepricingRefused",
+  {
+    status: Schema.Finite,
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {}
 
 /**
  * toki2's answer to which of a machine's stored usage another pricing basis priced. Per
@@ -265,43 +339,69 @@ export const RepricingReceipt = Schema.Struct({
 export interface RepricingReceipt extends Schema.Schema.Type<typeof RepricingReceipt> {}
 
 /** Decodes a 2xx reply, and classifies every other status as transient or refused. */
-function repricingAnswer<A, E>(
+const repricingAnswer = Effect.fn("Sync.repricingAnswer")(function* <A>(
   response: HttpClientResponse.HttpClientResponse,
-  decode: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E>,
-): Effect.Effect<A, RepricingUnavailable | RepricingRefused> {
+  decode: (
+    response: HttpClientResponse.HttpClientResponse,
+  ) => Effect.Effect<A, HttpClientError.HttpClientError | Schema.SchemaError>,
+) {
   const status = response.status;
 
   if (status >= 200 && status < 300)
-    return decode(response).pipe(
+    return yield* decode(response).pipe(
       Effect.mapError(
-        () => new RepricingRefused({ status, message: "The server's reply was not understood." }),
+        (error) =>
+          new RepricingRefused({
+            status,
+            message: "The server's reply was not understood.",
+            cause: Schema.isSchemaError(error)
+              ? schemaCause("Sync.repricingAnswer", error)
+              : httpCause("Sync.repricingAnswer", error),
+          }),
       ),
     );
 
   if (status >= 500 || status === 408 || status === 429)
-    return Effect.fail(
-      new RepricingUnavailable({ message: `The server is temporarily unavailable (${status}).` }),
-    );
+    return yield* new RepricingUnavailable({
+      message: `The server is temporarily unavailable (${status}).`,
+      cause: safeCause({ operation: "Sync.repricing", kind: "HttpStatus", status }),
+    });
 
-  const message = Match.value(status).pipe(
-    Match.when(401, () => "The server rejected the API token."),
-    Match.when(403, () => "This API token may not reprice for this machine ID."),
-    Match.when(404, () => "The server does not offer repricing; it may need an update."),
-    Match.orElse(() => `The server refused the request (${status}).`),
-  );
+  if (status === 401)
+    return yield* new RepricingRefused({
+      status,
+      message: "The server rejected the API token.",
+    });
 
-  return Effect.fail(new RepricingRefused({ status, message }));
-}
+  if (status === 403)
+    return yield* new RepricingRefused({
+      status,
+      message: "This API token may not reprice for this machine ID.",
+    });
+
+  if (status === 404)
+    return yield* new RepricingRefused({
+      status,
+      message: "The server does not offer repricing; it may need an update.",
+    });
+
+  return yield* new RepricingRefused({
+    status,
+    message: `The server refused the request (${status}).`,
+  });
+});
 
 /**
  * Sends a repricing request to `server`, with one timeout covering headers and body per
  * attempt. Transient failures are retried as an upload's are, re-sending the identical
  * request; refusals are final.
  */
-function exchange<A, E>(
+function exchange<A>(
   server: URL,
   request: HttpClientRequest.HttpClientRequest,
-  decode: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E>,
+  decode: (
+    response: HttpClientResponse.HttpClientResponse,
+  ) => Effect.Effect<A, HttpClientError.HttpClientError | Schema.SchemaError>,
   timeout: Duration.Input,
 ) {
   return Effect.gen(function* () {
@@ -311,11 +411,16 @@ function exchange<A, E>(
       Effect.flatMap((response) => repricingAnswer(response, decode)),
       Effect.scoped,
       Effect.timeout(timeout),
-      Effect.catchTag(["HttpClientError", "TimeoutError"], () =>
-        Effect.fail(new RepricingUnavailable({ message: `Cannot reach ${server.origin}.` })),
+      Effect.catchTag(
+        ["HttpClientError", "TimeoutError"],
+        (error) =>
+          new RepricingUnavailable({
+            message: `Cannot reach ${server.origin}.`,
+            cause: httpCause("Sync.repricing", error),
+          }),
       ),
       Effect.retry({
-        while: Predicate.isTagged("RepricingUnavailable"),
+        while: Predicate.isTagged("@token-ledger/cli/RepricingUnavailable"),
         schedule: Schedule.exponential("2 seconds"),
         times: 3,
       }),

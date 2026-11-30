@@ -5,14 +5,24 @@ import {
   Effect,
   Fiber,
   FileSystem,
+  Layer,
+  Logger,
   Option,
   Path,
   Redacted,
+  References,
   Result,
   Schema,
 } from "effect";
 
-import { ServerUrl, loadMachine, loadSyncSettings, saveSyncSettings } from "./settings.ts";
+import {
+  ServerUrl,
+  SettingsError,
+  loadMachine,
+  loadRepricing,
+  loadSyncSettings,
+  saveSyncSettings,
+} from "./settings.ts";
 
 it.effect("keeps one machine identity, honors edited labels, and never replaces a bad file", () =>
   Effect.gen(function* () {
@@ -107,3 +117,60 @@ it("only accepts servers that keep the token off plain HTTP networks", () => {
   for (const url of ["http://toki.example", "ftp://toki.example", "not a url"])
     assert.isTrue(Result.isFailure(decode(url)), url);
 });
+
+it.effect("carries allowlisted SettingsError cause without exposing sync.json token contents", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.join(yield* fs.makeTempDirectoryScoped(), "token-ledger");
+    const sentinel = "SENTINEL_SYNC_JSON_TOKEN_98765";
+
+    yield* fs.makeDirectory(directory);
+    yield* fs.writeFileString(
+      path.join(directory, "sync.json"),
+      JSON.stringify({ server: "http://insecure.example", token: sentinel }),
+    );
+
+    const failure = yield* loadSyncSettings(directory).pipe(Effect.flip);
+    assert.strictEqual(failure._tag, "@token-ledger/cli/SettingsError");
+    assert.deepStrictEqual(failure.cause, {
+      operation: "Settings.loadSync.decode",
+      kind: "SchemaError",
+      issue: "Composite",
+    });
+    assert.notInclude(JSON.stringify(Schema.encodeSync(SettingsError)(failure)), sentinel);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("returns empty repricing silently when absent and logs at debug when corrupt", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.join(yield* fs.makeTempDirectoryScoped(), "token-ledger");
+    const logged: Array<{ readonly logLevel: string; readonly message: string }> = [];
+
+    const capture = Layer.mergeAll(
+      NodeServices.layer,
+      Logger.layer([
+        Logger.make(({ logLevel, message }) => {
+          logged.push({ logLevel, message: String(message) });
+        }),
+      ]),
+      Layer.succeed(References.MinimumLogLevel, "Debug"),
+    );
+
+    yield* fs.makeDirectory(directory);
+
+    const missing = yield* loadRepricing(directory).pipe(Effect.provide(capture));
+    assert.deepStrictEqual(missing, []);
+    assert.deepStrictEqual(logged, []);
+
+    yield* fs.writeFileString(path.join(directory, "repricing.json"), "{corrupt");
+
+    const corrupt = yield* loadRepricing(directory).pipe(Effect.provide(capture));
+    assert.deepStrictEqual(corrupt, []);
+    assert.isAtLeast(logged.length, 1);
+    assert.strictEqual(logged[0]?.logLevel, "Debug");
+    assert.include(logged[0]?.message ?? "", "repricing.json");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

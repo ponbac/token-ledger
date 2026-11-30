@@ -1,13 +1,33 @@
 import { Effect, Schema } from "effect";
 
+import { safeCause, schemaCause, sqliteCause } from "../errors.ts";
+
 /** An Antigravity database could not be read or decoded; never contains database payloads. */
 export class AntigravityDatabaseError extends Schema.TaggedError<AntigravityDatabaseError>()(
-  "AntigravityDatabaseError",
-  { message: Schema.String },
+  "@token-ledger/core/AntigravityDatabaseError",
+  {
+    message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
 ) {}
 
-const databaseError = () =>
-  new AntigravityDatabaseError({ message: "Cannot read the Antigravity database." });
+const databaseError = (operation: string) =>
+  new AntigravityDatabaseError({
+    message: "Cannot read the Antigravity database.",
+    cause: safeCause({ operation, kind: "AntigravitySchemaMismatch" }),
+  });
+
+const sqliteDatabaseError = (operation: string) => (cause: unknown) =>
+  new AntigravityDatabaseError({
+    message: "Cannot read the Antigravity database.",
+    cause: sqliteCause(operation, cause),
+  });
+
+const schemaDatabaseError = (operation: string) => (error: Schema.SchemaError) =>
+  new AntigravityDatabaseError({
+    message: "Cannot read the Antigravity database.",
+    cause: schemaCause(operation, error),
+  });
 
 const decodeNames = Schema.decodeUnknownEffect(
   Schema.Array(Schema.Struct({ name: Schema.String })),
@@ -639,13 +659,13 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
   return yield* Effect.gen(function* () {
     const { DatabaseSync } = yield* Effect.tryPromise({
       try: () => import("node:sqlite"),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Antigravity.readDatabase.import"),
     });
 
     const db = yield* Effect.acquireRelease(
       Effect.try({
         try: () => new DatabaseSync(file, { readOnly: true, timeout: 5000 }),
-        catch: databaseError,
+        catch: sqliteDatabaseError("Antigravity.readDatabase.open"),
       }),
       (connection) => Effect.sync(() => connection.close()),
     );
@@ -657,7 +677,7 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
             "PRAGMA temp_store = MEMORY; CREATE TEMP TABLE _ag_chunks (pos INTEGER PRIMARY KEY, b BLOB); BEGIN;",
           );
         },
-        catch: databaseError,
+        catch: sqliteDatabaseError("Antigravity.readDatabase.setup"),
       }),
       () =>
         Effect.sync(() => {
@@ -671,10 +691,10 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
 
     const tables = yield* Effect.try({
       try: () => db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all(),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Antigravity.readDatabase.tables"),
     }).pipe(
       Effect.flatMap(decodeNames),
-      Effect.mapError(databaseError),
+      Effect.catchTag("SchemaError", schemaDatabaseError("Antigravity.readDatabase.tables")),
       Effect.map((rows) => new Set(rows.map((row) => row.name))),
     );
 
@@ -685,10 +705,10 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
             "SELECT t.name || '.' || c.name AS name FROM main.sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'",
           )
           .all(),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Antigravity.readDatabase.columns"),
     }).pipe(
       Effect.flatMap(decodeNames),
-      Effect.mapError(databaseError),
+      Effect.catchTag("SchemaError", schemaDatabaseError("Antigravity.readDatabase.columns")),
       Effect.map((rows) => new Set(rows.map((row) => row.name))),
     );
 
@@ -716,7 +736,7 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
       (tables.has("steps") && !hasSteps) ||
       (tables.has("trajectory_metadata_blob") && !hasTrajectory)
     )
-      return yield* databaseError();
+      return yield* databaseError("Antigravity.readDatabase.layout");
 
     const tempStatements = yield* Effect.try({
       try: () => ({
@@ -724,7 +744,7 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
         varint: db.prepare(tempChunkVarintSql),
         clear: db.prepare("DELETE FROM temp._ag_chunks"),
       }),
-      catch: databaseError,
+      catch: sqliteDatabaseError("Antigravity.readDatabase.prepareTemp"),
     });
 
     const stageAndExtract = <A>(
@@ -750,7 +770,7 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
             tempStatements.clear.run();
           }
         },
-        catch: databaseError,
+        catch: sqliteDatabaseError("Antigravity.readDatabase.extract"),
       });
 
     const readMetaTable = Effect.fn("Antigravity.readMetaTable")(function* (
@@ -768,7 +788,7 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
           ),
           stageStmt: db.prepare(tempStageChunksSql(table, column)),
         }),
-        catch: databaseError,
+        catch: sqliteDatabaseError(`Antigravity.readMetaTable.${table}.prepare`),
       });
 
       const entries: RawAntigravityMetadata[] = [];
@@ -780,14 +800,17 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
             after === null
               ? statements.firstPage.all(pageRows)
               : statements.nextPage.all(after, pageRows),
-          catch: databaseError,
+          catch: sqliteDatabaseError(`Antigravity.readMetaTable.${table}.query`),
         });
 
-        const rows = yield* decodeMetaRows(rawRows).pipe(Effect.mapError(databaseError));
+        const rows = yield* decodeMetaRows(rawRows).pipe(
+          Effect.mapError(schemaDatabaseError(`Antigravity.readMetaTable.${table}.decode`)),
+        );
 
         for (const row of rows) {
           if (row.byte_length === null || row.byte_length === 0) {
-            if (table === "gen_metadata") return yield* databaseError();
+            if (table === "gen_metadata")
+              return yield* databaseError("Antigravity.readMetaTable.emptyGenerationBlob");
             continue;
           }
 
@@ -829,16 +852,16 @@ export const readAntigravityDatabase = Effect.fn("Antigravity.readDatabase")(fun
           ),
           stageStmt: db.prepare(tempStageChunksSql("trajectory_metadata_blob", "data")),
         }),
-        catch: databaseError,
+        catch: sqliteDatabaseError("Antigravity.readDatabase.trajectoryPrepare"),
       });
 
       const rawTrajRows = yield* Effect.try({
         try: () => trajStatements.listStmt.all(),
-        catch: databaseError,
+        catch: sqliteDatabaseError("Antigravity.readDatabase.trajectoryQuery"),
       });
 
       const trajRows = yield* decodeTrajectoryRows(rawTrajRows).pipe(
-        Effect.mapError(databaseError),
+        Effect.mapError(schemaDatabaseError("Antigravity.readDatabase.trajectoryDecode")),
       );
 
       for (const row of trajRows) {
