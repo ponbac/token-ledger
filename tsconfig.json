@@ -1,22 +1,8 @@
 {
-  "compilerOptions": {
-    "target": "ES2023",
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "noEmit": true,
-    "types": ["node"],
-    "paths": {
-      "@token-ledger/core/*": ["./packages/core/src/*"]
-    },
-    "allowImportingTsExtensions": true,
-    "allowJs": true,
-    "checkJs": true,
-    "resolveJsonModule": true
-  },
-  "include": ["packages/**/*.ts", "vitest.config.ts", "scripts/**/*.mjs"]
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "include": [],
+  "references": [
+    { "path": "tsconfig.packages.json" },
+    { "path": "tsconfig.tests.json" }
+  ]
 }
