@@ -260,7 +260,7 @@ export function copilotParser(
         return repository;
       };
 
-      const preferred = new Map<string, Candidate>();
+      const preferred = new Map<RecordId, Candidate>();
 
       for (const candidate of identified) {
         const repository = inheritedRepository(candidate);

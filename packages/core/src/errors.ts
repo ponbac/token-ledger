@@ -1,4 +1,12 @@
-import { Option, type PlatformError, Schema, type SchemaIssue } from "effect";
+import {
+  type Cause,
+  Option,
+  type PlatformError,
+  Predicate,
+  Schema,
+  type SchemaIssue,
+} from "effect";
+import type { HttpClientError } from "effect/http";
 
 const SqliteErrorMeta = Schema.Struct({
   code: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{1,64}$/))),
@@ -42,6 +50,18 @@ export function schemaCause(
     kind: "SchemaError",
     issue: Schema.isSchemaError(error) ? error.issue._tag : error._tag,
   };
+}
+
+/** Safe cause projection for HTTP and timeout failures, excluding request headers, tokens, and raw causes. */
+export function httpCause(
+  operation: string,
+  error: HttpClientError.HttpClientError | Cause.TimeoutError,
+): SafeCause {
+  if (Predicate.isTagged(error, "TimeoutError")) return { operation, kind: "TimeoutError" };
+
+  const base = { operation, kind: "HttpClientError", reason: error.reason._tag };
+
+  return error.response === undefined ? base : { ...base, status: error.response.status };
 }
 
 /** Safe cause projection for SQLite driver failures, excluding database-controlled messages or table names. */

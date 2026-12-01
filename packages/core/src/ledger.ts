@@ -205,8 +205,8 @@ export class Ledger extends Context.Service<
         onWarning?: WarningSink,
       ) {
         yield* Effect.annotateCurrentSpan({
-          since: request.since,
-          until: request.until,
+          rangeStart: range.start,
+          rangeEnd: range.end,
           sourceCount: request.sources.length,
           providerCount: new Set(request.sources.map((source) => source.provider)).size,
         });

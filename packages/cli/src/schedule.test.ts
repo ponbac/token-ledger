@@ -913,7 +913,8 @@ suite("hostScheduler", () => {
         cwd: "/fake/cwd",
         execPath: "/fake/bin/node",
         hostname: "test-host",
-        uid: Option.some(501),
+        uid: Option.some(0),
+        effectiveUid: Option.some(501),
         stdoutColumns: 120,
         stdoutHasColors: false,
         stdinIsTTY: false,
@@ -934,6 +935,11 @@ suite("hostScheduler", () => {
       );
 
       assert.strictEqual(darwin.name, "launchd agent");
+      // launchd's domain belongs to the effective user, even when the real user is root.
+      assert.strictEqual(
+        describe(darwin.status),
+        "run launchctl print gui/501/com.github.ponbac.token-ledger.sync\n",
+      );
 
       const win = yield* hostScheduler.pipe(
         Effect.provideService(HostEnvironment, host("win32")),
@@ -943,7 +949,10 @@ suite("hostScheduler", () => {
       assert.strictEqual(win.name, "Task Scheduler task");
 
       const darwinMissingUid = yield* hostScheduler.pipe(
-        Effect.provideService(HostEnvironment, { ...host("darwin"), uid: Option.none() }),
+        Effect.provideService(HostEnvironment, {
+          ...host("darwin"),
+          effectiveUid: Option.none(),
+        }),
         Effect.provideService(ConfigProvider.ConfigProvider, env),
         Effect.flip,
       );

@@ -647,8 +647,8 @@ export const hostScheduler = Effect.gen(function* () {
   return yield* Match.value(host.platform).pipe(
     Match.when("linux", () => Effect.succeed(systemdTimer(path.join(units, "systemd", "user")))),
     Match.when("darwin", () =>
-      Option.isSome(host.uid)
-        ? Effect.succeed(launchAgent(host.home, host.uid.value))
+      Option.isSome(host.effectiveUid)
+        ? Effect.succeed(launchAgent(host.home, host.effectiveUid.value))
         : new ScheduleError({
             message:
               "Cannot determine the macOS user ID for launchd; schedule token-ledger sync yourself.",

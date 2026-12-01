@@ -193,6 +193,7 @@ it.effect("derives settingsDirectory and default machine label from HostEnvironm
       execPath: "/fake/bin/node",
       hostname: hostName,
       uid: Option.some(1000),
+      effectiveUid: Option.some(1000),
       stdoutColumns: 120,
       stdoutHasColors: false,
       stdinIsTTY: false,

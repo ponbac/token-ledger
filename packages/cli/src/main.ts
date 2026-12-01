@@ -1058,7 +1058,6 @@ const MainLayer = Layer.mergeAll(
   Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer)),
   FetchHttpClient.layer,
   HostEnvironment.layer,
-  Layer.succeed(Logger.LogToStderr, true),
 );
 
 Command.make("token-ledger").pipe(
@@ -1072,12 +1071,13 @@ Command.make("token-ledger").pipe(
       process.exitCode = code;
     }),
   ),
-  // Log unhandled failures inside MainLayer so Logger.LogToStderr applies to error output too.
+  Effect.provide(MainLayer),
+  // After MainLayer, so a layer that cannot be built is reported too.
   Effect.tapCause((cause) => {
     if (Cause.hasInterruptsOnly(cause)) return Effect.void;
 
     return Runtime.getErrorReported(Cause.squash(cause)) ? Effect.logError(cause) : Effect.void;
   }),
-  Effect.provide(MainLayer),
+  Effect.provideService(Logger.LogToStderr, true),
   NodeRuntime.runMain({ disableErrorReporting: true }),
 );

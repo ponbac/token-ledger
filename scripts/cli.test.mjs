@@ -291,6 +291,21 @@ await test("npm artifact installs offline and exports reports with correct cover
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, "");
     assert.match(invalid.stderr, /Cannot read or decode configuration/);
+
+    // A process that cannot read its working directory says so before any command runs.
+    if (process.platform === "linux") {
+      const removed = mkdtempSync(join(directory, "removed-"));
+
+      const unplaced = spawnSync(
+        "/bin/sh",
+        ["-c", 'rmdir "$PWD" && exec "$0" "$@"', process.execPath, executable, "--help"],
+        { cwd: removed, encoding: "utf8", env: { ...process.env, HOME: directory } },
+      );
+
+      assert.equal(unplaced.status, 1);
+      assert.equal(unplaced.stdout, "");
+      assert.equal(unplaced.stderr.match(/ENOENT/g)?.length, 1, unplaced.stderr);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

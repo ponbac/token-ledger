@@ -4,7 +4,7 @@ import { Clock, DateTime, Effect, FileSystem, Option, Path, Predicate, Schema } 
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { type CopilotRateCard, copilotPrice, copilotRates } from "./copilot-rates.ts";
-import { type SafeCause, platformCause, safeCause, schemaCause } from "./errors.ts";
+import { httpCause, platformCause, schemaCause } from "./errors.ts";
 import {
   ModelPrice,
   PriceBook,
@@ -306,30 +306,14 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
   }).pipe(
     Effect.timeout("15 seconds"),
     Effect.asSome,
-    Effect.catchTag(["HttpClientError", "SchemaError", "TimeoutError"], (error) => {
-      const cause: SafeCause = Schema.isSchemaError(error)
-        ? schemaCause("Pricing.fetch", error)
-        : Predicate.isTagged(error, "TimeoutError")
-          ? safeCause({ operation: "Pricing.fetch", kind: "TimeoutError" })
-          : safeCause(
-              error.response === undefined
-                ? {
-                    operation: "Pricing.fetch",
-                    kind: "HttpClientError",
-                    reason: error.reason._tag,
-                  }
-                : {
-                    operation: "Pricing.fetch",
-                    kind: "HttpClientError",
-                    reason: error.reason._tag,
-                    status: error.response.status,
-                  },
-            );
-
-      return Effect.logDebug("Failed to fetch remote pricing table", cause).pipe(
-        Effect.as(Option.none<PriceBook>()),
-      );
-    }),
+    Effect.catchTag(["HttpClientError", "SchemaError", "TimeoutError"], (error) =>
+      Effect.logDebug(
+        "Failed to fetch remote pricing table",
+        Schema.isSchemaError(error)
+          ? schemaCause("Pricing.fetch", error)
+          : httpCause("Pricing.fetch", error),
+      ).pipe(Effect.as(Option.none<PriceBook>())),
+    ),
   );
 
   if (Option.isNone(fetched)) {

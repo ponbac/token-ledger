@@ -1,16 +1,7 @@
-import { type SafeCause, safeCause, schemaCause } from "@token-ledger/core/errors";
+import { httpCause, safeCause, schemaCause } from "@token-ledger/core/errors";
 import type { PricingBasis } from "@token-ledger/core/model";
 import { MachineId, RepricePayload, SyncPayload } from "@token-ledger/core/sync";
-import {
-  type Cause,
-  type Duration,
-  Effect,
-  Option,
-  Predicate,
-  type Redacted,
-  Schedule,
-  Schema,
-} from "effect";
+import { type Duration, Effect, Option, Predicate, type Redacted, Schedule, Schema } from "effect";
 import {
   FetchHttpClient,
   HttpClient,
@@ -18,24 +9,6 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http";
-
-/** Allowlisted HTTP/timeout failure metadata; never carries request headers, tokens, or raw causes. */
-function httpCause(
-  operation: string,
-  error: HttpClientError.HttpClientError | Cause.TimeoutError,
-): SafeCause {
-  if (Predicate.isTagged(error, "TimeoutError")) {
-    return { operation, kind: "TimeoutError" };
-  }
-
-  const base = {
-    operation,
-    kind: "HttpClientError",
-    reason: error.reason._tag,
-  };
-
-  return error.response === undefined ? base : { ...base, status: error.response.status };
-}
 
 /** The server was unreachable, too slow, or temporarily failing after retries; a later run may succeed. */
 export class SyncUnreachable extends Schema.TaggedError<SyncUnreachable>()(
