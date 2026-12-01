@@ -834,7 +834,7 @@ await test("sync reprices stored usage before its window once per pricing basis,
     // Cached vendor rates establish a pricing basis offline, as fetched ones do.
     mkdirSync(join(directory, "token-ledger"), { recursive: true });
     writeFileSync(
-      join(directory, "token-ledger/prices-v2.json"),
+      join(directory, "token-ledger/prices-v3.json"),
       JSON.stringify({
         status: "fresh",
         fetchedAt: "2026-09-22T00:00:00.000Z",

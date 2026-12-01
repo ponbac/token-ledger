@@ -57,7 +57,7 @@ which stored hours were priced on an older basis, which the client then
 Costs are API-equivalent, except that requests GitHub Copilot paid for (`provider`
 `copilot` without `billingProvider`, or `billingProvider` `copilot`) are priced at
 Copilot's own AI credit rates. Each request is priced before it is summed into a bucket, so
-its own context chooses its long-context tier.
+its own context and recorded speed choose its long-context and speed tier.
 
 ## Request
 

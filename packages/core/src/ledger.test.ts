@@ -877,6 +877,246 @@ describe("Ledger reports through the public interface", () => {
     }).pipe(Effect.provide(runtime)),
   );
 
+  it.effect(
+    "prices Codex service tiers, fork speed inheritance, and Claude fast mode without changing bucket keys",
+    () =>
+      Effect.gen(function* () {
+        const { write } = yield* fixture();
+
+        const threadSettings = (
+          time: string,
+          threadSettings: Readonly<Record<string, string | null>> | null,
+          extra?: string,
+        ) =>
+          JSON.stringify({
+            type: "event_msg",
+            timestamp: `2026-09-22T${time}Z`,
+            payload:
+              extra === undefined
+                ? { type: "thread_settings_applied", thread_settings: threadSettings }
+                : { type: "thread_settings_applied", thread_settings: threadSettings, note: extra },
+          });
+
+        // One Codex rollout where every settings event changes state (or explicitly tests retention):
+        // standard -> priority -> non-object (with exact `"token_count"` JSON substring) ->
+        // ultrafast -> omitted (reset) -> fast alias -> default (reset) -> priority -> null (reset).
+        const codexFile = yield* write("codex-speeds.jsonl", [
+          JSON.stringify({
+            type: "session_meta",
+            timestamp: "2026-09-22T10:00:00Z",
+            payload: { id: "codex-speed-session" },
+          }),
+          JSON.stringify({ type: "turn_context", payload: { model: "codex-speed-model" } }),
+          codexUsage("10:00:01", 100, 20, 100), // standard
+          threadSettings("10:00:02", { service_tier: "priority" }),
+          codexUsage("10:00:03", 100, 20, 200), // fast (priority)
+          // Non-object thread_settings retains priority and is not counted as skipped even when
+          // the serialized line contains the exact `"token_count"` substring.
+          threadSettings("10:00:04", null, "token_count"),
+          codexUsage("10:00:05", 100, 20, 300), // still fast
+          threadSettings("10:00:06", { service_tier: "ultrafast" }),
+          codexUsage("10:00:07", 100, 20, 400), // ultrafast
+          // Empty settings object omits service_tier and resets ultrafast to standard.
+          threadSettings("10:00:08", {}),
+          codexUsage("10:00:09", 100, 20, 500), // standard
+          threadSettings("10:00:10", { service_tier: "fast" }),
+          codexUsage("10:00:11", 100, 20, 600), // fast (alias from standard)
+          threadSettings("10:00:12", { service_tier: "default" }),
+          codexUsage("10:00:13", 100, 20, 700), // standard (reset from fast)
+          threadSettings("10:00:14", { service_tier: "priority" }),
+          threadSettings("10:00:15", { service_tier: null }),
+          codexUsage("10:00:16", 100, 20, 800), // standard (null resets priority)
+        ]);
+
+        // A fork inherits its parent's priority setting from the copied burst while suppressing
+        // the burst's copied usage.
+        const forkFile = yield* write("codex-fork-speed.jsonl", [
+          JSON.stringify({
+            type: "session_meta",
+            timestamp: "2026-09-22T10:10:00Z",
+            payload: { id: "codex-fork-session", forked_from_id: "codex-speed-session" },
+          }),
+          threadSettings("10:10:00.005", { service_tier: "priority" }),
+          JSON.stringify({ type: "turn_context", payload: { model: "codex-speed-model" } }),
+          codexUsage("10:10:00.010", 100, 20, 100), // copied burst -> suppressed
+          codexUsage("10:10:05", 100, 20, 200), // fork's own turn -> fast
+        ]);
+
+        const claude = (id: string, speed: string | null | undefined, oneHour = 0) => {
+          const baseUsage = {
+            input_tokens: 40,
+            cache_read_input_tokens: 60,
+            cache_creation_input_tokens: 10,
+            output_tokens: 20,
+          };
+
+          const withOneHour =
+            oneHour > 0
+              ? { ...baseUsage, cache_creation: { ephemeral_1h_input_tokens: oneHour } }
+              : baseUsage;
+
+          const usage = speed === undefined ? withOneHour : { ...withOneHour, speed };
+
+          return JSON.stringify({
+            type: "assistant",
+            timestamp: "2026-09-22T10:20:00Z",
+            sessionId: "claude-speed-session",
+            requestId: id,
+            message: { id, model: "claude-speed-model", usage },
+          });
+        };
+
+        const claudeFile = yield* write("claude-speeds.jsonl", [
+          claude("fast-1h", "fast", 6),
+          claude("null-speed", null),
+          claude("unknown-speed", "turbo"),
+        ]);
+
+        const standardPricing = PriceBook.make({
+          status: "fresh",
+          fetchedAt: "2026-09-22T00:00:00.000Z",
+          source: "test-fixture",
+          basis: PricingBasis.make("token-ledger-pricing@2;copilot-rates@2026-11-01;litellm@tiers"),
+          prices: {
+            "codex-speed-model": {
+              input: 2,
+              output: 10,
+              cacheRead: 0.1,
+              cacheWrite: 2.5,
+              uncachedInput: "cacheWrite",
+            },
+            "claude-speed-model": {
+              input: 4,
+              output: 20,
+              cacheRead: 0.2,
+              cacheWrite: 5,
+              cacheWrite1h: 8,
+            },
+          },
+        });
+
+        const speedPricing = PriceBook.make({
+          status: "fresh",
+          fetchedAt: "2026-09-22T00:00:00.000Z",
+          source: "test-fixture",
+          basis: PricingBasis.make("token-ledger-pricing@3;copilot-rates@2026-11-01;litellm@tiers"),
+          prices: {
+            "codex-speed-model": {
+              input: 2,
+              output: 10,
+              cacheRead: 0.1,
+              cacheWrite: 2.5,
+              uncachedInput: "cacheWrite",
+              speeds: {
+                fast: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+                ultrafast: { input: 12, output: 60, cacheRead: 0.6, cacheWrite: 15 },
+              },
+            },
+            "claude-speed-model": {
+              input: 4,
+              output: 20,
+              cacheRead: 0.2,
+              cacheWrite: 5,
+              cacheWrite1h: 8,
+              speeds: {
+                fast: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, cacheWrite1h: 16 },
+              },
+            },
+          },
+        });
+
+        const sources: readonly Source[] = [
+          { provider: "codex", path: codexFile },
+          { provider: "codex", path: forkFile },
+          { provider: "claude", path: claudeFile },
+        ];
+
+        const ledger = yield* Ledger;
+        const report = yield* ledger.report({ ...request(sources), pricing: speedPricing });
+
+        assert.deepInclude(report.coverage[0], { status: "ok", skippedRecords: 0 });
+        assert.deepInclude(report.coverage[1], { status: "ok", skippedRecords: 0 });
+        assert.deepInclude(report.coverage[2], { status: "ok", skippedRecords: 0 });
+
+        // Codex: 9 records total (4 standard + 4 fast [3 in main + 1 in fork] + 1 ultrafast).
+        // Each record has 40 uncached input (3 @ input, 37 @ cacheWrite), 60 cacheRead, 20 output.
+        const codexStandardOne = (3 * 2 + 37 * 2.5 + 60 * 0.1 + 20 * 10) / 1e6;
+        const codexRow = report.rows.find((row) => row.provider === "codex");
+        assert.strictEqual(codexRow?.records, 9);
+        assert.closeTo(
+          codexRow?.estimatedCostUsd ?? -1,
+          (4 + 4 * 2 + 1 * 6) * codexStandardOne,
+          1e-12,
+        );
+        // Base unit rates reported remain standard base rates.
+        assert.strictEqual(codexRow?.pricePerMillion?.input, 2);
+
+        // Claude: 1 fast record with 6 1h + 4 5m cache writes, plus 2 standard records (null/unknown).
+        const claudeFastOne = (40 * 8 + 60 * 0.4 + 4 * 10 + 6 * 16 + 20 * 40) / 1e6;
+        const claudeStandardOne = (40 * 4 + 60 * 0.2 + 10 * 5 + 20 * 20) / 1e6;
+        const claudeRow = report.rows.find((row) => row.provider === "claude");
+        assert.strictEqual(claudeRow?.records, 3);
+        assert.closeTo(
+          claudeRow?.estimatedCostUsd ?? -1,
+          claudeFastOne + 2 * claudeStandardOne,
+          1e-12,
+        );
+
+        // Repricing contract: upgrading from pricing@2 (no speeds) to pricing@3 (with speeds)
+        // preserves bucket keys, all four token counts, and record counts while updating cost & basis.
+        const syncClient = {
+          machine: { id: "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a", label: "work-laptop" },
+          version: "0.10.0",
+        };
+
+        const oldPayload = yield* ledger.syncPayload(
+          { ...request(sources), pricing: standardPricing },
+          syncClient,
+        );
+
+        const newReprice = yield* ledger.repriceBuckets(
+          { ...request(sources), pricing: speedPricing },
+          "codex",
+          {
+            start: Date.parse("2026-09-22T10:00:00Z"),
+            end: Date.parse("2026-09-22T11:00:00Z"),
+          },
+        );
+
+        const oldCodexBuckets = oldPayload.buckets.filter((bucket) => bucket.provider === "codex");
+        assert.strictEqual(oldCodexBuckets.length, 2);
+        assert.strictEqual(newReprice.buckets.length, oldCodexBuckets.length);
+
+        for (const [index, repriced] of newReprice.buckets.entries()) {
+          const previous = oldCodexBuckets[index];
+          assert.isDefined(previous);
+          assert.deepStrictEqual(
+            {
+              hourStart: repriced.hourStart,
+              sessionKey: repriced.sessionKey,
+              project: repriced.project,
+              provider: repriced.provider,
+              model: repriced.model,
+              billingProvider: repriced.billingProvider,
+              tokens: repriced.tokens,
+              records: repriced.records,
+            },
+            {
+              hourStart: previous.hourStart,
+              sessionKey: previous.sessionKey,
+              project: previous.project,
+              provider: previous.provider,
+              model: previous.model,
+              billingProvider: previous.billingProvider,
+              tokens: previous.tokens,
+              records: previous.records,
+            },
+          );
+          assert.isAbove(repriced.estimatedCostUsd ?? 0, previous.estimatedCostUsd ?? 0);
+        }
+      }).pipe(Effect.provide(runtime)),
+  );
+
   it.effect("attributes Copilot requests from later parent spans without crossing traces", () =>
     Effect.gen(function* () {
       const { write } = yield* fixture();

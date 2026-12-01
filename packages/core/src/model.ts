@@ -98,12 +98,31 @@ export const Rates = Schema.Struct(rateFields);
 export interface Rates extends Schema.Schema.Type<typeof Rates> {}
 
 /**
+ * Request billing speed. Faster speeds bill at a model-specific premium when published: Codex
+ * `priority`/`fast` and Claude `fast` map to `"fast"`, Codex `ultrafast` maps to `"ultrafast"`.
+ */
+export const Speed = Schema.Literals(["standard", "fast", "ultrafast"]);
+
+/** Request billing speed. */
+export type Speed = typeof Speed.Type;
+
+/** Optional speed-tier rate schedules for a base or long-context tier. */
+export const SpeedRates = Schema.Struct({
+  fast: Schema.optionalKey(Rates),
+  ultrafast: Schema.optionalKey(Rates),
+});
+
+/** Optional speed-tier rate schedules. */
+export interface SpeedRates extends Schema.Schema.Type<typeof SpeedRates> {}
+
+/**
  * Rates for a request whose context, `input + cacheRead + cacheWrite`, exceeds `above` tokens.
  * They apply to the whole request, as OpenAI, Anthropic, and GitHub Copilot bill long context.
  */
 export const PriceTier = Schema.Struct({
   above: Schema.Int.check(Schema.isGreaterThan(0)),
   ...rateFields,
+  speeds: Schema.optionalKey(SpeedRates),
 });
 
 /** A long-context tier. */
@@ -121,12 +140,15 @@ export const UncachedInput = Schema.Literals(["cacheWrite", "input"]);
 export type UncachedInput = typeof UncachedInput.Type;
 
 /**
- * USD per million tokens at the base tier, with optional long-context tiers. The tier is chosen
- * per request: the highest whose `above` is below its context. `uncachedInput` defaults to
- * `input`. Absent cache pricing stays unknown, never silently free.
+ * USD per million tokens at the base tier, with optional long-context and speed tiers. The
+ * context tier is chosen per request (the highest whose `above` is below its context), and then
+ * the request's speed selects that tier's matching speed schedule when published, falling back to
+ * that tier's standard rates. `uncachedInput` defaults to `input`. Absent cache pricing stays
+ * unknown, never silently free.
  */
 export const ModelPrice = Schema.Struct({
   ...rateFields,
+  speeds: Schema.optionalKey(SpeedRates),
   tiers: Schema.optionalKey(Schema.Array(PriceTier)),
   uncachedInput: Schema.optionalKey(UncachedInput),
 }).check(
@@ -200,6 +222,8 @@ export interface UsageRecord {
   readonly tokens: Tokens;
   /** How many of `tokens.cacheWrite` were one-hour cache writes; at most that many. Claude only. */
   readonly cacheWrite1h?: number;
+  /** Request billing speed; absent means `"standard"`. Recorded by Codex and Claude Code. */
+  readonly speed?: Speed;
   /**
    * The record sums several requests, as a Grok turn or Pi's tool usage can, so its context
    * says nothing about any one request's: it is priced at the base tier.
@@ -274,7 +298,7 @@ export const ReportRow = Schema.Struct({
   day: Day,
   provider: Provider,
   model: ModelId,
-  // The base tier; a request with a longer context may have been priced at a higher one.
+  // The base standard tier; a request with a longer context or faster speed may have been priced higher.
   pricePerMillion: Schema.NullOr(Rates),
   tokens: Tokens,
   records: Schema.Natural,

@@ -25,6 +25,8 @@ const Assistant = Schema.Struct({
       cache_creation_input_tokens: Schema.optionalKey(Schema.Natural),
       // Decoded apart, so that a change in this breakdown can never lose token counts.
       cache_creation: Schema.optionalKey(Schema.Unknown),
+      // Decoded apart, so that `null` or unknown speed values can never lose token counts.
+      speed: Schema.optionalKey(Schema.Unknown),
     }),
   }),
 });
@@ -33,6 +35,8 @@ const Assistant = Schema.Struct({
 const decodeCacheCreation = Schema.decodeUnknownOption(
   Schema.Struct({ ephemeral_1h_input_tokens: Schema.optionalKey(Schema.Natural) }),
 );
+
+const decodeFastSpeed = Schema.decodeUnknownOption(Schema.Literal("fast"));
 
 /** Claude usage repeats per content block; stable message/request IDs prevent double counting. */
 export function claudeParser(file: string): TranscriptParser {
@@ -62,7 +66,9 @@ export function claudeParser(file: string): TranscriptParser {
         cacheWrite,
       );
 
-      const record: UsageRecord = {
+      const fast = Option.isSome(decodeFastSpeed(usage.speed));
+
+      const base: UsageRecord = {
         provider: "claude",
         id: RecordId.make(id),
         session: SessionId.make(session),
@@ -78,9 +84,12 @@ export function claudeParser(file: string): TranscriptParser {
         },
       };
 
+      const withOneHour: UsageRecord = oneHour > 0 ? { ...base, cacheWrite1h: oneHour } : base;
+      const record: UsageRecord = fast ? { ...withOneHour, speed: "fast" } : withOneHour;
+
       return {
         ...empty,
-        records: [oneHour > 0 ? { ...record, cacheWrite1h: oneHour } : record],
+        records: [record],
         warnings:
           event.message.id === undefined && event.requestId === undefined
             ? ["Some Claude records lack stable IDs; copied histories may overlap."]

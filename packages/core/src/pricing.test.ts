@@ -10,6 +10,7 @@ import {
   PricingBasis,
   RecordId,
   SessionId,
+  type Speed,
   type Tokens,
   type UsageRecord,
 } from "./model.ts";
@@ -23,8 +24,9 @@ function request(
   tokens: Tokens,
   route: Pick<UsageRecord, "provider" | "billingProvider"> = { provider: "codex" },
   timestamp = october,
+  speed?: Speed,
 ): UsageRecord {
-  return {
+  const base: UsageRecord = {
     ...route,
     id: RecordId.make(model),
     session: SessionId.make("session"),
@@ -34,6 +36,8 @@ function request(
     repository: null,
     tokens,
   };
+
+  return speed === undefined ? base : { ...base, speed };
 }
 
 function tokens(input: number, cacheRead = 0, cacheWrite = 0, output = 0): Tokens {
@@ -49,11 +53,31 @@ const litellm = {
     cache_read_input_token_cost: 0.0000001,
     cache_creation_input_token_cost: 0.0000025,
     cache_creation_input_token_cost_above_12hr: 0.000005,
+    input_cost_per_token_priority: 0.000004,
+    output_cost_per_token_priority: 0.00002,
+    cache_read_input_token_cost_priority: 0.0000002,
+    cache_creation_input_token_cost_priority: 0.000005,
+    cache_creation_input_token_cost_above_12hr_priority: 0.00001,
+    input_cost_per_token_ultrafast: 0.000012,
+    output_cost_per_token_ultrafast: 0.00006,
+    cache_read_input_token_cost_ultrafast: 0.0000006,
+    cache_creation_input_token_cost_ultrafast: 0.000015,
+    cache_creation_input_token_cost_above_12hr_ultrafast: 0.00003,
     input_cost_per_token_above_272k_tokens: 0.000004,
     output_cost_per_token_above_272k_tokens: 0.000015,
     cache_read_input_token_cost_above_272k_tokens: 0.0000002,
     cache_creation_input_token_cost_above_272k_tokens: 0.000005,
     cache_creation_input_token_cost_above_12hr_above_272k_tokens: 0.00001,
+    input_cost_per_token_above_272k_tokens_priority: 0.000008,
+    output_cost_per_token_above_272k_tokens_priority: 0.00003,
+    cache_read_input_token_cost_above_272k_tokens_priority: 0.0000004,
+    cache_creation_input_token_cost_above_272k_tokens_priority: 0.00001,
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens_priority: 0.00002,
+    input_cost_per_token_above_272k_tokens_ultrafast: 0.000024,
+    output_cost_per_token_above_272k_tokens_ultrafast: 0.00009,
+    cache_read_input_token_cost_above_272k_tokens_ultrafast: 0.0000012,
+    cache_creation_input_token_cost_above_272k_tokens_ultrafast: 0.00003,
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens_ultrafast: 0.00006,
   },
   "older-openai": {
     litellm_provider: "openai",
@@ -63,6 +87,7 @@ const litellm = {
   },
   "claude-haiku-9-9": {
     litellm_provider: "anthropic",
+    provider_specific_entry: { us: 1.1 },
     input_cost_per_token: 0.0000001,
     output_cost_per_token: 0.0000005,
     cache_read_input_token_cost: 0.00000001,
@@ -76,11 +101,59 @@ const litellm = {
   },
   "claude-opus-9-9": {
     litellm_provider: "anthropic",
+    provider_specific_entry: { us: 1.1, fast: 2 },
     input_cost_per_token: 0.000004,
     output_cost_per_token: 0.00002,
     cache_read_input_token_cost: 0.0000002,
     cache_creation_input_token_cost: 0.000005,
     cache_creation_input_token_cost_above_1hr: 0.000008,
+    input_cost_per_token_above_200k_tokens: 0.000008,
+    output_cost_per_token_above_200k_tokens: 0.00003,
+    cache_read_input_token_cost_above_200k_tokens: 0.0000004,
+    cache_creation_input_token_cost_above_200k_tokens: 0.00001,
+    cache_creation_input_token_cost_above_1hr_above_200k_tokens: 0.000016,
+  },
+  "partial-speed": {
+    litellm_provider: "openai",
+    input_cost_per_token: 0.000002,
+    output_cost_per_token: 0.00001,
+    cache_read_input_token_cost: 0.0000002,
+    input_cost_per_token_priority: 0.000005,
+    output_cost_per_token_priority: 0.000025,
+  },
+  "base-only-priority": {
+    litellm_provider: "openai",
+    input_cost_per_token: 0.000005,
+    output_cost_per_token: 0.00003,
+    cache_read_input_token_cost: 0.0000005,
+    input_cost_per_token_priority: 0.0000125,
+    output_cost_per_token_priority: 0.000075,
+    cache_read_input_token_cost_priority: 0.00000125,
+    input_cost_per_token_above_272k_tokens: 0.00001,
+    output_cost_per_token_above_272k_tokens: 0.000045,
+    cache_read_input_token_cost_above_272k_tokens: 0.000001,
+  },
+  "malformed-speed": {
+    litellm_provider: "openai",
+    provider_specific_entry: { fast: "not-a-number" },
+    input_cost_per_token: 0.000002,
+    output_cost_per_token: 0.00001,
+    cache_read_input_token_cost: 0.0000001,
+    input_cost_per_token_priority: "bad",
+    output_cost_per_token_priority: null,
+    input_cost_per_token_ultrafast: 0.000012,
+    output_cost_per_token_ultrafast: 0.00006,
+    cache_read_input_token_cost_ultrafast: 0.0000006,
+  },
+  "overflow-speed": {
+    litellm_provider: "openai",
+    input_cost_per_token: 0.000002,
+    output_cost_per_token: 0.00001,
+    cache_read_input_token_cost: 0.0000001,
+    input_cost_per_token_priority: 1e308,
+    output_cost_per_token_priority: 0.00002,
+    input_cost_per_token_ultrafast: 0.000012,
+    output_cost_per_token_ultrafast: 0.00006,
   },
   "partial-tier": {
     litellm_provider: "gemini",
@@ -244,17 +317,56 @@ describe("vendor rates", () => {
       // The twelve-hour write above 272K is 10, not the 272K tier's write rate of 5.
       assert.closeTo(sol?.tiers?.[0]?.cacheWrite ?? -1, 5, 1e-9);
       assert.closeTo(sol?.tiers?.[0]?.cacheRead ?? -1, 0.2, 1e-9);
+      // Speed schedules decode exact priority/ultrafast keys on both base and long-context tiers,
+      // ignoring 12-hour cache-write speed keys.
+      assert.closeTo(sol?.speeds?.fast?.input ?? -1, 4, 1e-9);
+      assert.closeTo(sol?.speeds?.fast?.cacheWrite ?? -1, 5, 1e-9);
+      assert.closeTo(sol?.speeds?.ultrafast?.input ?? -1, 12, 1e-9);
+      assert.closeTo(sol?.speeds?.ultrafast?.cacheWrite ?? -1, 15, 1e-9);
+      assert.closeTo(sol?.tiers?.[0]?.speeds?.fast?.input ?? -1, 8, 1e-9);
+      assert.closeTo(sol?.tiers?.[0]?.speeds?.fast?.cacheWrite ?? -1, 10, 1e-9);
+      assert.closeTo(sol?.tiers?.[0]?.speeds?.ultrafast?.input ?? -1, 24, 1e-9);
+      assert.closeTo(sol?.tiers?.[0]?.speeds?.ultrafast?.cacheWrite ?? -1, 30, 1e-9);
       assert.isUndefined(sol?.cacheWrite1h);
       assert.strictEqual(sol?.uncachedInput, "cacheWrite");
+
+      // Anthropic's provider_specific_entry.fast scales every rate, including one-hour writes
+      // on both base and long-context tiers.
+      const opus = loaded.prices["claude-opus-9-9"];
+      assert.closeTo(opus?.speeds?.fast?.input ?? -1, 8, 1e-9);
+      assert.closeTo(opus?.speeds?.fast?.output ?? -1, 40, 1e-9);
+      assert.closeTo(opus?.speeds?.fast?.cacheRead ?? -1, 0.4, 1e-9);
+      assert.closeTo(opus?.speeds?.fast?.cacheWrite ?? -1, 10, 1e-9);
+      assert.closeTo(opus?.speeds?.fast?.cacheWrite1h ?? -1, 16, 1e-9);
+      assert.closeTo(opus?.tiers?.[0]?.speeds?.fast?.input ?? -1, 16, 1e-9);
+      assert.closeTo(opus?.tiers?.[0]?.speeds?.fast?.output ?? -1, 60, 1e-9);
+      assert.closeTo(opus?.tiers?.[0]?.speeds?.fast?.cacheWrite1h ?? -1, 32, 1e-9);
+      assert.isUndefined(opus?.speeds?.ultrafast);
 
       // Haiku's one-hour write above 100K is a compound key, not a 1-hour context tier.
       const haiku = loaded.prices["claude-haiku-9-9"];
       assert.closeTo(haiku?.cacheWrite1h ?? -1, 0.2, 1e-9);
+      assert.isUndefined(haiku?.speeds);
       assert.lengthOf(haiku?.tiers ?? [], 1);
       assert.strictEqual(haiku?.tiers?.[0]?.above, 100_000);
       assert.closeTo(haiku?.tiers?.[0]?.cacheWrite ?? -1, 0.625, 1e-9);
       assert.closeTo(haiku?.tiers?.[0]?.cacheWrite1h ?? -1, 1, 1e-9);
       assert.isUndefined(haiku?.uncachedInput);
+
+      // A speed schedule lacking cache keys scales known standard cache rates by input ratio and
+      // keeps unknown cache rates null.
+      const partialSpeed = loaded.prices["partial-speed"];
+      assert.closeTo(partialSpeed?.speeds?.fast?.cacheRead ?? -1, 0.5, 1e-9);
+      assert.isNull(partialSpeed?.speeds?.fast?.cacheWrite);
+
+      // A malformed or overflowing priority schedule drops only itself, preserving standard and ultrafast.
+      for (const name of ["malformed-speed", "overflow-speed"]) {
+        const entry = loaded.prices[name];
+        assert.closeTo(entry?.input ?? -1, 2, 1e-9, name);
+        assert.isUndefined(entry?.speeds?.fast, name);
+        assert.closeTo(entry?.speeds?.ultrafast?.input ?? -1, 12, 1e-9, name);
+        assert.closeTo(entry?.speeds?.ultrafast?.cacheRead ?? -1, 0.6, 1e-9, name);
+      }
 
       // A tier without cache rates keeps the base tier's.
       const partial = loaded.prices["partial-tier"];
@@ -301,6 +413,170 @@ describe("vendor rates", () => {
         assert.closeTo(partial.usd ?? -1, (30_000 * 4 + 100_000 * 0.2) / 1e6, 1e-12);
       }),
     ),
+  );
+
+  it.effect(
+    "prices fast and ultrafast requests across context tiers, implicit writes, one-hour writes, and fallbacks",
+    () =>
+      withLitellm((book) =>
+        Effect.sync(() => {
+          const codex = { provider: "codex" } as const;
+          const claude = { provider: "claude" } as const;
+
+          // Base and >272K Codex requests at fast (2x) and ultrafast (6x) with implicit cache writes.
+          const shortFast = priceRecord(
+            request("sol-model", tokens(1_000, 271_000, 0, 100), codex, october, "fast"),
+            book,
+          );
+
+          const longFast = priceRecord(
+            request("sol-model", tokens(1_000, 271_001, 0, 100), codex, october, "fast"),
+            book,
+          );
+
+          const shortUltra = priceRecord(
+            request("sol-model", tokens(1_000, 271_000, 0, 100), codex, october, "ultrafast"),
+            book,
+          );
+
+          const longUltra = priceRecord(
+            request("sol-model", tokens(1_000, 271_001, 0, 100), codex, october, "ultrafast"),
+            book,
+          );
+
+          assert.closeTo(
+            shortFast.usd ?? -1,
+            (3 * 4 + 997 * 5 + 271_000 * 0.2 + 100 * 20) / 1e6,
+            1e-12,
+          );
+          assert.closeTo(
+            longFast.usd ?? -1,
+            (3 * 8 + 997 * 10 + 271_001 * 0.4 + 100 * 30) / 1e6,
+            1e-12,
+          );
+          assert.closeTo(
+            shortUltra.usd ?? -1,
+            (3 * 12 + 997 * 15 + 271_000 * 0.6 + 100 * 60) / 1e6,
+            1e-12,
+          );
+          assert.closeTo(
+            longUltra.usd ?? -1,
+            (3 * 24 + 997 * 30 + 271_001 * 1.2 + 100 * 90) / 1e6,
+            1e-12,
+          );
+          // Report base rates remain the standard base tier regardless of speed or context tier.
+          assert.closeTo(longUltra.base?.input ?? -1, 2, 1e-9);
+
+          // Claude fast mode doubles all categories including one-hour cache writes, on base and
+          // long-context tiers.
+          const claudeFast = priceRecord(
+            {
+              ...request("claude-opus-9-9", tokens(10, 100, 1_000, 50), claude, october, "fast"),
+              cacheWrite1h: 400,
+            },
+            book,
+          );
+
+          const claudeLongFast = priceRecord(
+            {
+              ...request(
+                "claude-opus-9-9",
+                tokens(10, 200_000, 1_000, 50),
+                claude,
+                october,
+                "fast",
+              ),
+              cacheWrite1h: 400,
+            },
+            book,
+          );
+
+          assert.closeTo(
+            claudeFast.usd ?? -1,
+            (10 * 8 + 100 * 0.4 + 600 * 10 + 400 * 16 + 50 * 40) / 1e6,
+            1e-12,
+          );
+          assert.closeTo(
+            claudeLongFast.usd ?? -1,
+            (10 * 16 + 200_000 * 0.8 + 600 * 20 + 400 * 32 + 50 * 60) / 1e6,
+            1e-12,
+          );
+
+          // Unpublished speed schedules fall back to the chosen context tier's standard rates.
+          assert.strictEqual(
+            priceRecord(
+              request("claude-haiku-9-9", tokens(1_000, 0, 0, 100), claude, october, "fast"),
+              book,
+            ).usd,
+            priceRecord(
+              request("claude-haiku-9-9", tokens(1_000, 0, 0, 100), claude, october, "standard"),
+              book,
+            ).usd,
+          );
+
+          // Inferred cache-read rate scales by input ratio; unknown cache-write stays unpriced.
+          assert.closeTo(
+            priceRecord(
+              request("partial-speed", tokens(1_000, 2_000, 0, 100), codex, october, "fast"),
+              book,
+            ).usd ?? -1,
+            (1_000 * 5 + 2_000 * 0.5 + 100 * 25) / 1e6,
+            1e-12,
+          );
+          assert.isNull(
+            priceRecord(
+              request("partial-speed", tokens(1_000, 0, 10, 100), codex, october, "fast"),
+              book,
+            ).usd,
+          );
+
+          // When a model publishes base priority and standard >272K without a combined >272K
+          // priority schedule (as LiteLLM does for gpt-5.5), 272,000 uses base priority and
+          // 272,001 falls back to >272K standard.
+          assert.closeTo(
+            priceRecord(
+              request("base-only-priority", tokens(1_000, 271_000, 0, 100), codex, october, "fast"),
+              book,
+            ).usd ?? -1,
+            (1_000 * 12.5 + 271_000 * 1.25 + 100 * 75) / 1e6,
+            1e-12,
+          );
+          assert.closeTo(
+            priceRecord(
+              request("base-only-priority", tokens(1_000, 271_001, 0, 100), codex, october, "fast"),
+              book,
+            ).usd ?? -1,
+            (1_000 * 10 + 271_001 * 1 + 100 * 45) / 1e6,
+            1e-12,
+          );
+
+          // Implicit cache writes at fast speed require the fast schedule's cacheWrite rate.
+          const customMissingSpeedWrite = PriceBook.make({
+            status: "custom",
+            fetchedAt: null,
+            source: "fixture",
+            prices: {
+              "speed-implicit": {
+                input: 2,
+                output: 10,
+                cacheRead: 0.1,
+                cacheWrite: 2.5,
+                uncachedInput: "cacheWrite",
+                speeds: {
+                  fast: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: null },
+                },
+              },
+            },
+          });
+
+          assert.isNull(
+            priceRecord(
+              request("speed-implicit", tokens(100, 0, 0, 10), codex, october, "fast"),
+              customMissingSpeedWrite,
+            ).usd,
+          );
+        }),
+      ),
   );
 
   it.effect("prices a request summing several at the base tier", () =>
@@ -724,7 +1000,7 @@ describe("pricing basis", () => {
   it("names the method, rate card, and overrides, and nothing that changes between fetches", () => {
     const basis = configuredPricing(vendor, undefined).basis;
     assert.isTrue(Schema.is(PricingBasis)(basis));
-    assert.include(basis, "token-ledger-pricing@2;");
+    assert.include(basis, "token-ledger-pricing@3;");
     assert.include(basis, `copilot-rates@${copilotRates.version}`);
 
     const later = configuredPricing(
@@ -748,6 +1024,40 @@ describe("pricing basis", () => {
     };
 
     assert.strictEqual(configuredPricing(vendor, reordered).basis, configured.basis);
+    // Omitted speeds and an empty speeds object establish the same basis; adding a speed rate does not.
+    assert.strictEqual(
+      configuredPricing(vendor, { ...overrides, alpha: { ...overrides.alpha, speeds: {} } }).basis,
+      configured.basis,
+    );
+    assert.notStrictEqual(
+      configuredPricing(vendor, {
+        ...overrides,
+        alpha: {
+          ...overrides.alpha,
+          speeds: { fast: { input: 2, output: 4, cacheRead: null, cacheWrite: null } },
+        },
+      }).basis,
+      configured.basis,
+    );
+    assert.notStrictEqual(
+      configuredPricing(vendor, {
+        ...overrides,
+        beta: {
+          ...overrides.beta,
+          tiers: overrides.beta.tiers.map((tier, index) =>
+            index === 0
+              ? {
+                  ...tier,
+                  speeds: {
+                    ultrafast: { input: 18, output: 18, cacheRead: 1.8, cacheWrite: 22.5 },
+                  },
+                }
+              : tier,
+          ),
+        },
+      }).basis,
+      configured.basis,
+    );
     assert.notStrictEqual(
       configuredPricing(vendor, { ...overrides, alpha: { ...overrides.alpha, output: 2.5 } }).basis,
       configured.basis,
@@ -813,7 +1123,7 @@ describe("pricing basis", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped();
-      const cache = path.join(root, "PRIVATE_CACHE_SENTINEL", "prices-v2.json");
+      const cache = path.join(root, "PRIVATE_CACHE_SENTINEL", "prices-v3.json");
 
       yield* fs.makeDirectory(path.dirname(cache), { recursive: true });
       yield* fs.writeFileString(cache, '{"corrupt":"PRIVATE_CACHE_BODY_SENTINEL"');

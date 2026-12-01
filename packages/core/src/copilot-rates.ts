@@ -1,10 +1,16 @@
 import { Schema } from "effect";
 
 import card from "./copilot-rates.json" with { type: "json" };
-import { Day, type ModelPrice, PriceTier, Rates, UncachedInput } from "./model.ts";
+import { Day, type ModelPrice, Rates, UncachedInput } from "./model.ts";
 
 /** A Copilot model ID, or a family of them when it ends in `-*`, such as `copilot-nes-*`. */
 const CopilotModel = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]*(-\*)?$/));
+
+/** Copilot long-context tier (no speed schedules on Copilot's card). */
+const CopilotLongTier = Schema.Struct({
+  above: Schema.Int.check(Schema.isGreaterThan(0)),
+  ...Rates.fields,
+});
 
 const entryFields = {
   model: CopilotModel,
@@ -21,7 +27,7 @@ const PricedEntry = Schema.Struct({
   free: Schema.optionalKey(Schema.Literal(false)),
   uncachedInput: UncachedInput,
   base: Rates,
-  long: Schema.optionalKey(PriceTier),
+  long: Schema.optionalKey(CopilotLongTier),
 }).check(
   Schema.makeFilter(
     (entry) =>
