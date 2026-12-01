@@ -20,7 +20,7 @@
     },
     "packages/cli": {
       "name": "@ponbac/token-ledger",
-      "version": "0.12.0",
+      "version": "0.12.1",
       "bin": {
         "token-ledger": "dist/main.js",
       },

@@ -1,10 +1,11 @@
 // Fork-copy handling is adapted from T3 Code (MIT); see THIRD_PARTY_NOTICES.md.
-import { Option, Schema } from "effect";
+import { Match, Option, Schema } from "effect";
 import {
   ModelId,
   RecordId,
   RepositoryReference,
   SessionId,
+  type Speed,
   type Tokens,
   type UsageRecord,
 } from "../model.ts";
@@ -64,10 +65,31 @@ const Plan = Schema.Struct({
   rate_limits: Schema.Struct({ plan_type: Schema.NonEmptyString }),
 });
 
+// Service tier arrives on `thread_settings_applied`, never on `token_count` or `turn_context`.
+// Matched by payload type first so malformed `thread_settings` neither clobbers the active tier
+// nor falls through to the `"token_count"` skipped-record heuristic.
+const ThreadSettingsEvent = Schema.Struct({
+  type: Schema.Literal("thread_settings_applied"),
+  thread_settings: Schema.optionalKey(Schema.Unknown),
+});
+
+const ThreadSettings = Schema.Struct({
+  service_tier: Schema.optionalKey(Schema.Unknown),
+});
+
+const CodexServiceTier = Schema.Literals(["priority", "fast", "ultrafast"]);
+
+const decodeThreadSettingsEvent = Schema.decodeUnknownOption(ThreadSettingsEvent);
+
+const decodeThreadSettings = Schema.decodeUnknownOption(ThreadSettings);
+
+const decodeCodexServiceTier = Schema.decodeUnknownOption(CodexServiceTier);
+
 /** Reads Codex rollout metadata and token events, preserving per-turn working directories. */
 export function codexParser(file: string): TranscriptParser {
   let session = file;
   let model = "unknown";
+  let speed: Speed = "standard";
   let cwd: string | null = null;
   let repository: UsageRecord["repository"] = null;
   let sawMeta = false;
@@ -117,6 +139,27 @@ export function codexParser(file: string): TranscriptParser {
         if (context.cwd !== undefined && cwd !== context.cwd) {
           cwd = context.cwd;
           repository = null;
+        }
+
+        return empty;
+      }
+
+      const applied = Option.getOrNull(decodeThreadSettingsEvent(event.payload));
+
+      if (applied !== null) {
+        const settings = Option.getOrNull(decodeThreadSettings(applied.thread_settings));
+
+        if (settings !== null) {
+          const tier = Option.getOrNull(decodeCodexServiceTier(settings.service_tier));
+
+          speed =
+            tier === null
+              ? "standard"
+              : Match.value(tier).pipe(
+                  Match.when("ultrafast", () => "ultrafast" as const),
+                  Match.whenOr("priority", "fast", () => "fast" as const),
+                  Match.exhaustive,
+                );
         }
 
         return empty;
@@ -176,21 +219,21 @@ export function codexParser(file: string): TranscriptParser {
         output: count.output_tokens,
       };
 
+      const record: UsageRecord = {
+        provider: "codex",
+        id: RecordId.make(`${session}:${ms}:${signature}`),
+        session: SessionId.make(session),
+        model: ModelId.make(model),
+        cwd,
+        repository,
+        timestamp: ms,
+        tokens,
+      };
+
       return {
         ...empty,
         hints,
-        records: [
-          {
-            provider: "codex",
-            id: RecordId.make(`${session}:${ms}:${signature}`),
-            session: SessionId.make(session),
-            model: ModelId.make(model),
-            cwd,
-            repository,
-            timestamp: ms,
-            tokens,
-          },
-        ],
+        records: [speed === "standard" ? record : { ...record, speed }],
         warnings: sawMeta ? [] : ["Codex metadata is missing; attribution uses the file identity."],
       };
     },

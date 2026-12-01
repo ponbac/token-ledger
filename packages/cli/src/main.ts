@@ -316,9 +316,9 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
     Config.withDefault(path.join(host.home, ".cache")),
   );
 
-  // Snapshots from before long-context tiers were decoded lack them, so they live elsewhere.
+  // Snapshots from before long-context and speed tiers were decoded lack them, so they live elsewhere.
   const basePrices = yield* loadPrices(
-    path.join(expand(cacheRoot), "token-ledger", "prices-v2.json"),
+    path.join(expand(cacheRoot), "token-ledger", "prices-v3.json"),
     flags.offline,
   );
 

@@ -501,9 +501,9 @@ overlapping files: the first configured source owns their project attribution.
 ## Prices and exports
 
 The CLI fetches the public LiteLLM model-rate table and caches the decoded snapshot, its
-long-context tiers included, for 24 hours as `prices-v2.json` under
+long-context and speed tiers included, for 24 hours as `prices-v3.json` under
 `$XDG_CACHE_HOME/token-ledger` (default `~/.cache/token-ledger`); earlier versions'
-snapshots lack the tiers and are not reused. Histories are processed locally. `report` only
+snapshots lack the speed tiers and are not reused. Histories are processed locally. `report` only
 uses the network for this public pricing request; `sync` also uploads aggregated usage, as
 described below. `--offline` uses cached prices and config overrides. A failed refresh falls
 back to cached prices, with the snapshot timestamp retained in JSON.
@@ -517,6 +517,13 @@ Each request is priced on its own, before any aggregation:
   times); Claude Haiku 5.5 has a tier above 100K, and other Claude models none. A Grok turn
   and Pi's usage for nested tool work can each sum several requests, so their context says
   nothing about one request: they are priced at the base tier.
+- **Speed tiers.** Codex `thread_settings_applied` service tiers (`priority`/`fast` and
+  `ultrafast`) and Claude Code fast mode (`speed: "fast"`) select the matching published
+  speed schedule (`*_priority`, `*_ultrafast`, or Anthropic's `provider_specific_entry.fast`
+  multiplier) within the request's context tier. When a speed schedule omits a cache rate
+  that the standard tier publishes, it scales the standard cache rate by the speed-to-standard
+  input ratio; unknown standard cache rates stay unknown (`null`). A context tier without a
+  published schedule for that speed falls back to that tier's standard rates.
 - **GitHub Copilot.** Requests Copilot paid for are priced with GitHub's own rate card,
   checked in as [`copilot-rates.json`](packages/core/src/copilot-rates.json): Copilot's
   requests unless a billing hint routes them to a ChatGPT plan, and OpenCode's and Pi's
@@ -549,9 +556,9 @@ Each request is priced on its own, before any aggregation:
 with Copilot's rate card, as if Copilot had paid; `sync` reads the hints and prices it as
 an OpenAI request.
 
-Override exact model IDs in USD per million tokens, optionally with long-context `tiers`, a
-one-hour cache-write rate (`cacheWrite1h`), and implicit cache writes (`uncachedInput`,
-`input` by default):
+Override exact model IDs in USD per million tokens, optionally with long-context `tiers`,
+speed-tier `speeds` (`fast` and `ultrafast`), a one-hour cache-write rate (`cacheWrite1h`),
+and implicit cache writes (`uncachedInput`, `input` by default):
 
 ```json
 {
@@ -571,7 +578,7 @@ one-hour cache-write rate (`cacheWrite1h`), and implicit cache writes (`uncached
 
 `null` means unknown, while `0` explicitly means free. Overrides replace vendor rates, not
 the rates Copilot's card gives the requests Copilot paid for. Vendor rates apply to the whole
-selected history: their historical changes, service tiers, tool charges, taxes, negotiated
+selected history: their historical changes, tool charges, taxes, negotiated
 discounts, Copilot's discount for automatic model selection, and subscription allocations
 are not modeled. Provider-reported credit or dollar figures do not override this estimate.
 
@@ -980,7 +987,7 @@ For manual publication:
 1. Log in with `npm login` using an account with publish access to `@ponbac/token-ledger`.
 2. Run `bun run check`. The CLI test packs the package, installs it offline outside
    the repository with lifecycle scripts disabled, and exercises the installed CLI.
-3. Run `bun run pack` to create `dist/ponbac-token-ledger-0.12.0.tgz` (filename follows version).
+3. Run `bun run pack` to create `dist/ponbac-token-ledger-0.12.1.tgz` (filename follows version).
 4. Inspect `npm publish ./dist/npm --dry-run`.
 5. Publish with `npm publish ./dist/npm --access public`; complete npm's authentication
    prompt if requested.
