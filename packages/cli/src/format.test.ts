@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ReportRow, UsageReport } from "@token-ledger/core/model";
+import { ModelId, ReportRow, UsageReport } from "@token-ledger/core/model";
 
 import { csv, table, unpricedModels } from "./format.ts";
 
@@ -18,7 +18,7 @@ function report(costs: readonly number[], unpriced = false) {
         project: index < 2 ? "Alpha" : "Beta",
         day: "2026-09-22",
         provider: "copilot",
-        model: `model-${index}`,
+        model: ModelId.make(`model-${index}`),
         pricePerMillion: null,
         tokens: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0 },
         records: 1,
@@ -73,11 +73,11 @@ it("names unpriced models by unpriced records, and nothing when all usage was pr
   assert.isUndefined(unpricedModels(report([0.001, 0.002]).rows));
 
   const message = unpricedModels([
-    { provider: "pi", model: "unknown", unpricedRecords: 2 },
-    { provider: "codex", model: "codex-auto-review", unpricedRecords: 1_200 },
-    { provider: "codex", model: "codex-auto-review", unpricedRecords: 3 },
-    { provider: "codex", model: "gpt-6.1-sol", unpricedRecords: 0 },
-    { provider: "codex", model: "gpt-5.3-codex-spark", unpricedRecords: 1 },
+    { provider: "pi", model: ModelId.make("unknown"), unpricedRecords: 2 },
+    { provider: "codex", model: ModelId.make("codex-auto-review"), unpricedRecords: 1_200 },
+    { provider: "codex", model: ModelId.make("codex-auto-review"), unpricedRecords: 3 },
+    { provider: "codex", model: ModelId.make("gpt-6.1-sol"), unpricedRecords: 0 },
+    { provider: "codex", model: ModelId.make("gpt-5.3-codex-spark"), unpricedRecords: 1 },
   ]);
 
   assert.strictEqual(
@@ -88,7 +88,7 @@ it("names unpriced models by unpriced records, and nothing when all usage was pr
   const many = unpricedModels(
     Array.from({ length: 7 }, (_, index) => ({
       provider: "codex" as const,
-      model: `model-${index}`,
+      model: ModelId.make(`model-${index}`),
       unpricedRecords: 1,
     })),
   );

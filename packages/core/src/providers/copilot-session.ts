@@ -1,7 +1,7 @@
 import { Option, Schema } from "effect";
 
-import type { ChatgptRequest } from "../billing-hints.ts";
-import { RepositoryReference, type UsageRecord } from "../model.ts";
+import { type ChatgptRequest, RequestId } from "../billing-hints.ts";
+import { ModelId, RecordId, RepositoryReference, SessionId, type UsageRecord } from "../model.ts";
 import { isOwnerAndName, requestId } from "./copilot.ts";
 import { decodeJson, empty, skipped, timestamp, type TranscriptParser } from "./shared.ts";
 
@@ -52,7 +52,7 @@ const UsageEvent = Schema.Struct({
       cacheReadTokens: Schema.optionalKey(Schema.Natural),
       cacheWriteTokens: Schema.optionalKey(Schema.Natural),
       isByok: Schema.optionalKey(Schema.Boolean),
-      apiCallId: Schema.optionalKey(Schema.NonEmptyString),
+      apiCallId: Schema.optionalKey(RequestId),
       accounting: Schema.optionalKey(
         Schema.Struct({
           sourceSessionId: Schema.optionalKey(Schema.NonEmptyString),
@@ -126,7 +126,7 @@ export function isSessionEvents(file: string): boolean {
  */
 export function copilotSessionParser(
   file: string,
-  chatgptRequests?: ReadonlyMap<string, ChatgptRequest>,
+  chatgptRequests?: ReadonlyMap<RequestId, ChatgptRequest>,
 ): TranscriptParser {
   let session: string | undefined;
   let cwd: string | null = null;
@@ -190,7 +190,7 @@ export function copilotSessionParser(
           ? requestId(usage.apiCallId, tokens)
           : usageId === undefined
             ? undefined
-            : `usage:${usageId}`;
+            : RecordId.make(`usage:${usageId}`);
 
       // The local proxy's hint, keyed by the response ID, names a ChatGPT plan as the payer.
       const routed =
@@ -206,9 +206,9 @@ export function copilotSessionParser(
       const record: UsageRecord = {
         provider: "copilot",
         id,
-        session: usage.accounting?.sourceSessionId ?? session ?? file,
+        session: SessionId.make(usage.accounting?.sourceSessionId ?? session ?? file),
         timestamp: ms,
-        model: usage.model,
+        model: ModelId.make(usage.model),
         cwd,
         repository:
           repository ??

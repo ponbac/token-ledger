@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import type { UsageRecord } from "../model.ts";
+import { ModelId, RecordId, SessionId, type UsageRecord } from "../model.ts";
 import {
   decodeJson,
   empty,
@@ -17,7 +17,7 @@ const Assistant = Schema.Struct({
   requestId: Schema.optionalKey(Schema.String),
   message: Schema.Struct({
     id: Schema.optionalKey(Schema.String),
-    model: Schema.NonEmptyString,
+    model: ModelId.check(Schema.isMinLength(1)),
     usage: Schema.Struct({
       input_tokens: Schema.Natural,
       output_tokens: Schema.Natural,
@@ -64,8 +64,8 @@ export function claudeParser(file: string): TranscriptParser {
 
       const record: UsageRecord = {
         provider: "claude",
-        id,
-        session,
+        id: RecordId.make(id),
+        session: SessionId.make(session),
         timestamp: ms,
         model: event.message.model,
         cwd: event.cwd ?? null,

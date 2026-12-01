@@ -5,7 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, FileSystem, Layer, Path, PlatformError, Schema } from "effect";
 
 import { Ledger } from "./ledger.ts";
-import { PriceBook, ReportRequest, type Source } from "./model.ts";
+import { PriceBook, PricingBasis, ReportRequest, type Source } from "./model.ts";
 import {
   AntigravityDatabaseError,
   antigravityBlobChunkBytes,
@@ -19,7 +19,7 @@ import {
   tempChunkVarintSql,
   tempStageChunksSql,
 } from "./providers/antigravity-db.ts";
-import { SyncClient, providerCoverage } from "./sync.ts";
+import { MachineId, SyncClient, providerCoverage } from "./sync.ts";
 
 const decodeBlobRow = Schema.decodeUnknownSync(Schema.Struct({ chunk: Schema.Uint8Array }));
 
@@ -236,7 +236,7 @@ const priceBook = PriceBook.make({
   status: "fresh",
   fetchedAt: "2026-11-20T00:00:00.000Z",
   source: "synthetic",
-  basis: "token-ledger-pricing@2;copilot-rates@2026-11-20;litellm@tiers",
+  basis: PricingBasis.make("token-ledger-pricing@2;copilot-rates@2026-11-20;litellm@tiers"),
   prices: {
     "gemini/gemini-4-neon": {
       input: 3,
@@ -269,7 +269,7 @@ const utc = Schema.decodeSync(Schema.TimeZoneNamedFromString)("UTC");
 
 const client = SyncClient.make({
   machine: {
-    id: "5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a",
+    id: MachineId.make("5f0c5a1e-3b8e-4d8e-9a57-0d7b1c1f2e3a"),
     label: "test-machine",
   },
   version: "0.11.2",

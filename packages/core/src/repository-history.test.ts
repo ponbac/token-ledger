@@ -3,7 +3,15 @@ import { assert, it } from "@effect/vitest";
 import { DateTime, Effect, FileSystem, Layer, Path, Result } from "effect";
 
 import { Ledger } from "./ledger.ts";
-import { ReportRequest, RepositoryReference, type UsageRecord } from "./model.ts";
+import {
+  ModelId,
+  ProjectName,
+  RecordId,
+  ReportRequest,
+  RepositoryReference,
+  SessionId,
+  type UsageRecord,
+} from "./model.ts";
 import { projectResolver } from "./projects.ts";
 
 const runtime = Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer));
@@ -16,10 +24,10 @@ const client = {
 function record(cwd: string): UsageRecord {
   return {
     provider: "claude",
-    id: cwd,
-    session: "fixture",
+    id: RecordId.make(cwd),
+    session: SessionId.make("fixture"),
     timestamp: 0,
-    model: "test",
+    model: ModelId.make("test"),
     cwd,
     repository: null,
     tokens: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 },
@@ -241,7 +249,7 @@ it.effect("uses recorded repository metadata without consulting damaged director
     const projects = yield* projectResolver(
       [
         {
-          project: "Explicit repository",
+          project: ProjectName.make("Explicit repository"),
           paths: [],
           repositories: ["https://example.com/team/app.git"],
         },

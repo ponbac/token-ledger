@@ -5,7 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { DateTime, Effect, FileSystem, Layer, Path } from "effect";
 
 import { Ledger } from "./ledger.ts";
-import { PriceBook, ReportRequest, totalTokens } from "./model.ts";
+import { PriceBook, ProjectName, ReportRequest, totalTokens } from "./model.ts";
 
 const runtime = Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -296,8 +296,8 @@ const history = Effect.fn("Test.history")(function* () {
     timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
     sources: [{ provider: "opencode", path: data }],
     projects: [
-      { project: "A", paths: [projectA], repositories: [] },
-      { project: "B", paths: [projectB], repositories: [] },
+      { project: ProjectName.make("A"), paths: [projectA], repositories: [] },
+      { project: ProjectName.make("B"), paths: [projectB], repositories: [] },
     ],
     pricing: PriceBook.make({
       status: "custom",
@@ -574,8 +574,8 @@ describe("OpenCode usage through the Ledger", () => {
           timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
           sources: [{ provider: "opencode", path: data }],
           projects: [
-            { project: "A", paths: [projectA], repositories: [] },
-            { project: "B", paths: [projectB], repositories: [] },
+            { project: ProjectName.make("A"), paths: [projectA], repositories: [] },
+            { project: ProjectName.make("B"), paths: [projectB], repositories: [] },
           ],
           pricing: PriceBook.make({
             status: "custom",
@@ -676,7 +676,9 @@ describe("OpenCode usage through the Ledger", () => {
       const result = yield* report({
         ...request,
         sources: [{ provider: "opencode", path: file }],
-        projects: [{ project: "Client", paths: ["C:\\work\\client"], repositories: [] }],
+        projects: [
+          { project: ProjectName.make("Client"), paths: ["C:\\work\\client"], repositories: [] },
+        ],
       }).pipe(Effect.provide(windows));
 
       assert.deepStrictEqual(
@@ -777,7 +779,7 @@ describe("OpenCode usage through the Ledger", () => {
             until: "2026-09-30",
             timeZone: DateTime.zoneMakeNamedUnsafe("UTC"),
             sources: paths.map((source) => ({ provider: "opencode" as const, path: source })),
-            projects: [{ project: "A", paths: [projectA], repositories: [] }],
+            projects: [{ project: ProjectName.make("A"), paths: [projectA], repositories: [] }],
             pricing: PriceBook.make({
               status: "custom",
               fetchedAt: null,
@@ -861,7 +863,7 @@ describe("OpenCode usage through the Ledger", () => {
             provider: "opencode" as const,
             path: path.join(data, directory),
           })),
-          projects: [{ project: "A", paths: [projectA], repositories: [] }],
+          projects: [{ project: ProjectName.make("A"), paths: [projectA], repositories: [] }],
           pricing: PriceBook.make({
             status: "custom",
             fetchedAt: null,

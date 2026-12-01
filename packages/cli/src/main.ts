@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { homedir } from "node:os";
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { addDays } from "@token-ledger/core/calendar";
@@ -50,6 +49,7 @@ import {
   summarize,
 } from "./copilot.ts";
 import { csv, repriceLine, syncSummary, table, unpricedModels } from "./format.ts";
+import { HostEnvironment, type HostFacts } from "./host.ts";
 import { repriceStoredUsage } from "./reprice.ts";
 import {
   TimeOfDay,
@@ -77,9 +77,10 @@ class CliError extends Schema.TaggedError<CliError>()("@token-ledger/cli/CliErro
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
-const home = homedir();
-
-const workingDirectory = process.cwd();
+/** Expected non-zero process exit code, handled once at the CLI entry point. */
+class CliExit extends Schema.TaggedError<CliExit>()("@token-ledger/cli/CliExit", {
+  code: Schema.Int,
+}) {}
 
 // Node reports an unset or unknown TZ as undefined or Etc/Unknown; neither names a zone.
 const systemTimeZone = Effect.sync(() => Intl.DateTimeFormat().resolvedOptions().timeZone).pipe(
@@ -94,9 +95,9 @@ const systemTimeZone = Effect.sync(() => Intl.DateTimeFormat().resolvedOptions()
   ),
 );
 
-/** Resolves a path as typed in a shell: `~`, `~/`, and `~\` expand to `home`, and the rest is relative to `base`. */
-const expandPath = (path: Path.Path, value: string, base = workingDirectory) =>
-  expandUserPath(path, home, value, base);
+/** Resolves a path as typed in a shell: `~`, `~/`, and `~\` expand to `host.home`, and the rest is relative to `base`. */
+const expandPath = (path: Path.Path, host: HostFacts, value: string, base = host.cwd) =>
+  expandUserPath(path, host.home, value, base);
 
 /** Flags selecting usage, shared by `report` and `sync`. */
 function usageFlags(sinceDefault: string, strict: string) {
@@ -152,7 +153,7 @@ interface UsageOptions {
   readonly timeZone: Option.Option<DateTime.TimeZone.Named>;
   readonly provider: "all" | Provider;
   readonly source: Option.Option<string>;
-  readonly project: Option.Option<string>;
+  readonly project: Option.Option<ProjectName>;
   readonly config: Option.Option<string>;
   readonly offline: boolean;
   readonly dryRun?: boolean;
@@ -165,12 +166,13 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const host = yield* HostEnvironment;
 
   const timeZone = Option.isSome(flags.timeZone) ? flags.timeZone.value : yield* systemTimeZone;
 
   const today = DateTime.formatIsoDate(DateTime.setZone(yield* DateTime.now, timeZone));
 
-  const expand = (value: string, base?: string) => expandPath(path, value, base);
+  const expand = (value: string, base?: string) => expandPath(path, host, value, base);
 
   const configFile = expand(Option.getOrElse(flags.config, () => "token-ledger.json"));
   let configuration: Configuration = {};
@@ -191,19 +193,19 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
   }
 
   const codexHome = yield* Config.String("CODEX_HOME").pipe(
-    Config.withDefault(path.join(home, ".codex")),
+    Config.withDefault(path.join(host.home, ".codex")),
   );
 
   const claudeHome = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(
-    Config.withDefault(path.join(home, ".claude")),
+    Config.withDefault(path.join(host.home, ".claude")),
   );
 
   const grokHome = yield* Config.String("GROK_HOME").pipe(
-    Config.withDefault(path.join(home, ".grok")),
+    Config.withDefault(path.join(host.home, ".grok")),
   );
 
   const copilotHome = yield* Config.String("COPILOT_HOME").pipe(
-    Config.withDefault(path.join(home, ".copilot")),
+    Config.withDefault(path.join(host.home, ".copilot")),
   );
 
   const copilotFile = yield* Config.String("COPILOT_OTEL_FILE_EXPORTER_PATH").pipe(Config.option);
@@ -211,14 +213,14 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
   const copilotSessions = path.join(expand(copilotHome), "session-state");
 
   const piHome = yield* Config.String("PI_CODING_AGENT_DIR").pipe(
-    Config.withDefault(path.join(home, ".pi", "agent")),
+    Config.withDefault(path.join(host.home, ".pi", "agent")),
   );
 
   const piSessions = yield* Config.String("PI_CODING_AGENT_SESSION_DIR").pipe(Config.option);
 
   // OpenCode follows XDG on every platform, Windows and macOS included.
   const opencodeData = path.join(
-    Option.getOrElse(yield* dataHome, () => path.join(home, ".local", "share")),
+    Option.getOrElse(yield* dataHome, () => path.join(host.home, ".local", "share")),
     "opencode",
   );
 
@@ -270,7 +272,7 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
           : [{ provider: "opencode", path: file }],
     }),
     ...(needsAntigravityDefaults
-      ? (yield* antigravitySources(home, antigravityDataDir, envT3Home, expand)).map(
+      ? (yield* antigravitySources(host.home, antigravityDataDir, envT3Home, expand)).map(
           (source): Source => ({ provider: "antigravity", path: source }),
         )
       : []),
@@ -311,7 +313,7 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
   }));
 
   const cacheRoot = yield* Config.String("XDG_CACHE_HOME").pipe(
-    Config.withDefault(path.join(home, ".cache")),
+    Config.withDefault(path.join(host.home, ".cache")),
   );
 
   // Snapshots from before long-context tiers were decoded lack them, so they live elsewhere.
@@ -331,8 +333,8 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
     repositoryHistory: {
       directory: path.join(
         tokenLedgerDataDirectory(
-          process.platform,
-          home,
+          host.platform,
+          host.home,
           yield* Config.String("LOCALAPPDATA").pipe(Config.option),
           yield* dataHome,
         ),
@@ -344,8 +346,8 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
       configuration.billingHintsDirectory === undefined
         ? {
             directory: billingHintsDirectory(
-              process.platform,
-              home,
+              host.platform,
+              host.home,
               yield* Config.String("LOCALAPPDATA").pipe(Config.option),
               yield* dataHome,
             ),
@@ -394,6 +396,7 @@ const report = Command.make(
     ),
   },
   Effect.fn("CLI.report")(function* (flags) {
+    const host = yield* HostEnvironment;
     const { request } = yield* usageRequest(flags, (today) => `${today.slice(0, 7)}-01`);
     const ledger = yield* Ledger;
     const result = yield* ledger.report(request, Console.error);
@@ -401,13 +404,7 @@ const report = Command.make(
     const output = Match.value(flags.json ? "json" : flags.format).pipe(
       Match.when("json", () => JSON.stringify(result, null, 2)),
       Match.when("csv", () => csv(result)),
-      Match.when("table", () =>
-        table(
-          result,
-          process.stdout.columns ?? 120,
-          process.stdout.isTTY && process.stdout.hasColors(),
-        ),
-      ),
+      Match.when("table", () => table(result, host.stdoutColumns, host.stdoutHasColors)),
       Match.exhaustive,
     );
 
@@ -429,7 +426,7 @@ const report = Command.make(
       (result.coverage.some((entry) => entry.status !== "ok") ||
         result.rows.some((row) => row.unpricedRecords > 0))
     )
-      process.exitCode = 2;
+      return yield* new CliExit({ code: 2 });
   }),
 ).pipe(
   Command.withDescription("Report local token consumption and API-equivalent cost by project"),
@@ -577,7 +574,7 @@ const sync = Command.make(
 
       if (unpriced !== undefined) yield* Console.error(unpriced);
 
-      if (flags.strict && incomplete) process.exitCode = 2;
+      if (flags.strict && incomplete) return yield* new CliExit({ code: 2 });
 
       return;
     }
@@ -601,7 +598,8 @@ const sync = Command.make(
 
     const refused = Effect.gen(function* () {
       yield* Console.error("Not syncing: coverage is incomplete or usage is unpriced (--strict).");
-      process.exitCode = 2;
+
+      return yield* new CliExit({ code: 2 });
     });
 
     if (flags.strict && incomplete) return yield* refused;
@@ -683,16 +681,16 @@ const sync = Command.make(
     if (Result.isFailure(outcome)) {
       yield* Console.error(outcome.failure.message);
 
-      process.exitCode = Match.value(outcome.failure).pipe(
-        Match.tag("@token-ledger/cli/SyncUnreachable", () => 3),
-        Match.tag("@token-ledger/cli/SyncUnauthorized", () => 4),
-        Match.tag("@token-ledger/cli/SyncUnsupportedVersion", () => 5),
-        Match.tag("@token-ledger/cli/SyncRejected", () => 6),
-        Match.tag("@token-ledger/cli/SyncSuperseded", () => 7),
-        Match.exhaustive,
-      );
-
-      return;
+      return yield* new CliExit({
+        code: Match.value(outcome.failure).pipe(
+          Match.tag("@token-ledger/cli/SyncUnreachable", () => 3),
+          Match.tag("@token-ledger/cli/SyncUnauthorized", () => 4),
+          Match.tag("@token-ledger/cli/SyncUnsupportedVersion", () => 5),
+          Match.tag("@token-ledger/cli/SyncRejected", () => 6),
+          Match.tag("@token-ledger/cli/SyncSuperseded", () => 7),
+          Match.exhaustive,
+        ),
+      });
     }
 
     const unpriced = unpricedModels(sent.payload.buckets);
@@ -833,8 +831,9 @@ const scheduleInstall = Command.make(
   Effect.fn("CLI.scheduleInstall")(function* (flags) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const host = yield* HostEnvironment;
     const scheduler = yield* hostScheduler;
-    const config = Option.map(flags.config, (value) => expandPath(path, value));
+    const config = Option.map(flags.config, (value) => expandPath(path, host, value));
 
     // The job runs elsewhere and later; a config that is missing now would fail every run.
     if (
@@ -854,7 +853,7 @@ const scheduleInstall = Command.make(
     const actions = yield* scheduler.install({
       at: flags.at,
       every: flags.every,
-      nodeDirectory: path.dirname(process.execPath),
+      nodeDirectory: path.dirname(host.execPath),
       configHome: yield* configHome,
       dataHome: yield* dataHome,
       flags: [
@@ -946,35 +945,30 @@ const copilotEnable = Command.make(
   },
   Effect.fn("CLI.copilotEnable")(function* (flags) {
     const path = yield* Path.Path;
+    const hostEnvironment = yield* HostEnvironment;
 
     const copilotHome = yield* Config.String("COPILOT_HOME").pipe(
-      Config.withDefault(path.join(home, ".copilot")),
+      Config.withDefault(path.join(hostEnvironment.home, ".copilot")),
     );
 
     const host: Host = {
-      platform: process.platform,
-      home,
-      uid: Option.fromUndefinedOr(process.getuid?.()),
-      copilotHome: expandPath(path, copilotHome),
+      platform: hostEnvironment.platform,
+      home: hostEnvironment.home,
+      uid: hostEnvironment.uid,
+      copilotHome: expandPath(path, hostEnvironment, copilotHome),
       shell: yield* Config.String("SHELL").pipe(Config.option),
       zshDirectory: yield* Config.String("ZDOTDIR").pipe(Config.option),
       configHome: yield* configHome,
       appData: yield* Config.String("APPDATA").pipe(Config.option),
       exporter: Option.map(
         yield* Config.String("COPILOT_OTEL_FILE_EXPORTER_PATH").pipe(Config.option),
-        (file) => expandPath(path, file),
+        (file) => expandPath(path, hostEnvironment, file),
       ),
     };
 
     // These outcomes are expected, so they are said plainly, without a failure's stack trace.
     const stop = (message: string) =>
-      Console.error(message).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            process.exitCode = 1;
-          }),
-        ),
-      );
+      Console.error(message).pipe(Effect.andThen(new CliExit({ code: 1 })));
 
     // Neither flag asks for both, as does naming both.
     const planned = yield* planEnabling(host, {
@@ -987,9 +981,8 @@ const copilotEnable = Command.make(
 
     const { directory, steps } = planned.success;
 
-    const incomplete = (results: ReadonlyArray<Step>) => {
-      if (results.some(Step.$is("ByHand"))) process.exitCode = 2;
-    };
+    const incomplete = (results: ReadonlyArray<Step>) =>
+      results.some(Step.$is("ByHand")) ? new CliExit({ code: 2 }) : Effect.void;
 
     if (!steps.some(Step.$is("Change"))) {
       yield* Console.log(
@@ -998,15 +991,15 @@ const copilotEnable = Command.make(
           : `Copilot's usage export is already on; nothing to change.\n\n${describeEnabling(steps)}`,
       );
 
-      return incomplete(steps);
+      return yield* incomplete(steps);
     }
 
     yield* Console.log(`${describeEnabling(steps)}\n`);
 
-    if (flags.dryRun) return incomplete(steps);
+    if (flags.dryRun) return yield* incomplete(steps);
 
     if (!flags.yes) {
-      if (!process.stdin.isTTY)
+      if (!hostEnvironment.stdinIsTTY)
         return yield* stop(
           "Nothing was changed: there is no terminal to ask on. Run it again with --yes to make these changes.",
         );
@@ -1029,7 +1022,7 @@ const copilotEnable = Command.make(
 
     yield* Console.log(summarize(results.success, directory));
 
-    return incomplete(results.success);
+    return yield* incomplete(results.success);
   }),
 ).pipe(
   Command.withDescription(
@@ -1064,7 +1057,7 @@ const example = Command.make("config-example", {}, () =>
 const MainLayer = Layer.mergeAll(
   Ledger.layer.pipe(Layer.provideMerge(NodeServices.layer)),
   FetchHttpClient.layer,
-  Layer.succeed(Logger.LogToStderr, true),
+  HostEnvironment.layer,
 );
 
 Command.make("token-ledger").pipe(
@@ -1073,12 +1066,18 @@ Command.make("token-ledger").pipe(
   ),
   Command.withSubcommands([report, sync, login, schedule, copilot, example]),
   Command.run({ version: metadata.version }),
-  // Log unhandled failures inside MainLayer so Logger.LogToStderr applies to error output too.
+  Effect.catchTag("@token-ledger/cli/CliExit", ({ code }) =>
+    Effect.sync(() => {
+      process.exitCode = code;
+    }),
+  ),
+  Effect.provide(MainLayer),
+  // After MainLayer, so a layer that cannot be built is reported too.
   Effect.tapCause((cause) => {
     if (Cause.hasInterruptsOnly(cause)) return Effect.void;
 
     return Runtime.getErrorReported(Cause.squash(cause)) ? Effect.logError(cause) : Effect.void;
   }),
-  Effect.provide(MainLayer),
+  Effect.provideService(Logger.LogToStderr, true),
   NodeRuntime.runMain({ disableErrorReporting: true }),
 );

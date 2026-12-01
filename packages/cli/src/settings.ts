@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { homedir, hostname } from "node:os";
 
 import { platformCause, schemaCause } from "@token-ledger/core/errors";
 import { PricingBasis, Provider } from "@token-ledger/core/model";
-import { SyncMachine } from "@token-ledger/core/sync";
+import { MachineId, SyncMachine } from "@token-ledger/core/sync";
 import {
   Config,
   Effect,
@@ -15,6 +14,8 @@ import {
   type Redacted,
   Schema,
 } from "effect";
+
+import { HostEnvironment } from "./host.ts";
 
 /** Per-user settings could not be read, decoded, or saved; never contains the token. */
 export class SettingsError extends Schema.TaggedError<SettingsError>()(
@@ -57,18 +58,18 @@ export const configHome = Effect.gen(function* () {
  */
 export const settingsDirectory = Effect.gen(function* () {
   const path = yield* Path.Path;
-  const home = homedir();
+  const host = yield* HostEnvironment;
   const xdg = yield* configHome;
 
   const appData = yield* Config.String("APPDATA").pipe(Config.option);
 
   const root = Option.getOrElse(xdg, () =>
-    Match.value(process.platform).pipe(
+    Match.value(host.platform).pipe(
       Match.when("win32", () =>
-        Option.getOrElse(appData, () => path.join(home, "AppData", "Roaming")),
+        Option.getOrElse(appData, () => path.join(host.home, "AppData", "Roaming")),
       ),
-      Match.when("darwin", () => path.join(home, "Library", "Application Support")),
-      Match.orElse(() => path.join(home, ".config")),
+      Match.when("darwin", () => path.join(host.home, "Library", "Application Support")),
+      Match.orElse(() => path.join(host.home, ".config")),
     ),
   );
 
@@ -83,6 +84,7 @@ export const settingsDirectory = Effect.gen(function* () {
 export const loadMachine = Effect.fn("Settings.loadMachine")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const host = yield* HostEnvironment;
   const file = path.join(directory, "machine.json");
 
   const read = fs.readFileString(file).pipe(
@@ -106,12 +108,15 @@ export const loadMachine = Effect.fn("Settings.loadMachine")(function* (director
         }).pipe(Effect.as(true)),
       ),
     )
-  )
+  ) {
+    yield* Effect.annotateCurrentSpan({ created: false });
+
     return yield* read;
+  }
 
   const machine = yield* SyncMachine.makeEffect({
-    id: randomUUID(),
-    label: hostname().trim() || "machine",
+    id: MachineId.make(randomUUID()),
+    label: host.hostname.trim() || "machine",
   }).pipe(Effect.orDie);
 
   // Publish complete bytes exclusively; concurrent runs can only read a finished identity.
@@ -150,6 +155,8 @@ export const loadMachine = Effect.fn("Settings.loadMachine")(function* (director
         }),
     ),
   );
+
+  yield* Effect.annotateCurrentSpan({ created });
 
   return created ? machine : yield* read;
 });
@@ -264,7 +271,7 @@ export const loadRepricing = Effect.fn("Settings.loadRepricing")(function* (dire
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  return yield* fs.readFileString(path.join(directory, "repricing.json")).pipe(
+  const completed = yield* fs.readFileString(path.join(directory, "repricing.json")).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Repricing))),
     Effect.map((repricing): ReadonlyArray<CompletedReprice> => repricing.completed),
     Effect.catchReason("PlatformError", "NotFound", () =>
@@ -279,6 +286,10 @@ export const loadRepricing = Effect.fn("Settings.loadRepricing")(function* (dire
       ).pipe(Effect.as<ReadonlyArray<CompletedReprice>>([])),
     ),
   );
+
+  yield* Effect.annotateCurrentSpan({ completedCount: completed.length });
+
+  return completed;
 });
 
 /**

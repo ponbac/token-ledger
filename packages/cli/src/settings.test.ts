@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, it } from "@effect/vitest";
 import {
+  ConfigProvider,
   Deferred,
   Effect,
   Fiber,
@@ -15,6 +16,7 @@ import {
   Schema,
 } from "effect";
 
+import { HostEnvironment, type HostFacts } from "./host.ts";
 import {
   ServerUrl,
   SettingsError,
@@ -22,7 +24,10 @@ import {
   loadRepricing,
   loadSyncSettings,
   saveSyncSettings,
+  settingsDirectory,
 } from "./settings.ts";
+
+const testLayer = Layer.mergeAll(NodeServices.layer, HostEnvironment.layer);
 
 it.effect("keeps one machine identity, honors edited labels, and never replaces a bad file", () =>
   Effect.gen(function* () {
@@ -40,7 +45,7 @@ it.effect("keeps one machine identity, honors edited labels, and never replaces 
     yield* fs.writeFileString(file, "{");
     assert.isTrue(Result.isFailure(yield* loadMachine(directory).pipe(Effect.result)));
     assert.strictEqual(yield* fs.readFileString(file), "{");
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect("concurrent first runs publish complete identities and adopt the winner", () =>
@@ -76,7 +81,7 @@ it.effect("concurrent first runs publish complete identities and adopt the winne
     assert.isTrue(Result.isSuccess(second));
     assert.deepStrictEqual(original, second);
     assert.deepStrictEqual(yield* fs.readDirectory(directory), ["machine.json"]);
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect("saves the server and token privately, replacing what was there", () =>
@@ -172,5 +177,58 @@ it.effect("returns empty repricing silently when absent and logs at debug when c
     assert.isAtLeast(logged.length, 1);
     assert.strictEqual(logged[0]?.logLevel, "Debug");
     assert.include(logged[0]?.message ?? "", "repricing.json");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("derives settingsDirectory and default machine label from HostEnvironment", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.join(yield* fs.makeTempDirectoryScoped(), "token-ledger");
+
+    const host = (platform: NodeJS.Platform, hostName = "workstation"): HostFacts => ({
+      platform,
+      home: "/fake/home",
+      cwd: "/fake/cwd",
+      execPath: "/fake/bin/node",
+      hostname: hostName,
+      uid: Option.some(1000),
+      effectiveUid: Option.some(1000),
+      stdoutColumns: 120,
+      stdoutHasColors: false,
+      stdinIsTTY: false,
+    });
+
+    const emptyEnv = ConfigProvider.fromEnv({ env: {} });
+
+    const macDir = yield* settingsDirectory.pipe(
+      Effect.provideService(HostEnvironment, host("darwin")),
+      Effect.provideService(ConfigProvider.ConfigProvider, emptyEnv),
+    );
+
+    assert.strictEqual(
+      macDir,
+      path.join("/fake/home", "Library", "Application Support", "token-ledger"),
+    );
+
+    const linuxDir = yield* settingsDirectory.pipe(
+      Effect.provideService(HostEnvironment, host("linux")),
+      Effect.provideService(ConfigProvider.ConfigProvider, emptyEnv),
+    );
+
+    assert.strictEqual(linuxDir, path.join("/fake/home", ".config", "token-ledger"));
+
+    const winDir = yield* settingsDirectory.pipe(
+      Effect.provideService(HostEnvironment, host("win32")),
+      Effect.provideService(ConfigProvider.ConfigProvider, emptyEnv),
+    );
+
+    assert.strictEqual(winDir, path.join("/fake/home", "AppData", "Roaming", "token-ledger"));
+
+    const machine = yield* loadMachine(directory).pipe(
+      Effect.provideService(HostEnvironment, host("linux", "injected-host")),
+    );
+
+    assert.strictEqual(machine.label, "injected-host");
   }).pipe(Effect.provide(NodeServices.layer)),
 );

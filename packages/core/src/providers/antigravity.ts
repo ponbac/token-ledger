@@ -1,6 +1,14 @@
 import { fileURLToPath } from "node:url";
 
-import { RepositoryReference, type Tokens, totalTokens, type UsageRecord } from "../model.ts";
+import {
+  ModelId,
+  RecordId,
+  RepositoryReference,
+  SessionId,
+  type Tokens,
+  totalTokens,
+  type UsageRecord,
+} from "../model.ts";
 import { repositoryIdentity } from "../projects.ts";
 import {
   type BlobSliceReader,
@@ -692,10 +700,10 @@ export function antigravityHistory() {
       merged.push({
         record: {
           provider: "antigravity",
-          id: group.canonicalId,
-          session: group.sessionId,
+          id: RecordId.make(group.canonicalId),
+          session: SessionId.make(group.sessionId),
           timestamp: group.timestampMs,
-          model: group.model,
+          model: ModelId.make(group.model),
           cwd: group.cwd,
           repository: group.repository,
           tokens: group.tokens,

@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import { totalTokens, type UsageRecord } from "../model.ts";
+import { ModelId, RecordId, SessionId, totalTokens, type UsageRecord } from "../model.ts";
 import {
   decodeJson,
   empty,
@@ -128,10 +128,12 @@ export function piParser(file: string): TranscriptParser {
 
       const own: UsageRecord = {
         provider: "pi",
-        id: stamp.id === undefined ? `${file}:${lineNumber}` : `${stamp.id}:${stamp.timestamp}`,
-        session,
+        id: RecordId.make(
+          stamp.id === undefined ? `${file}:${lineNumber}` : `${stamp.id}:${stamp.timestamp}`,
+        ),
+        session: SessionId.make(session),
         timestamp: ms,
-        model: model ?? unattributedModel,
+        model: ModelId.make(model ?? unattributedModel),
         cwd,
         repository: null,
         tokens: count,

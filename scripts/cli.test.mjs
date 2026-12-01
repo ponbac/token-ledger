@@ -291,6 +291,21 @@ await test("npm artifact installs offline and exports reports with correct cover
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, "");
     assert.match(invalid.stderr, /Cannot read or decode configuration/);
+
+    // A process that cannot read its working directory says so before any command runs.
+    if (process.platform === "linux") {
+      const removed = mkdtempSync(join(directory, "removed-"));
+
+      const unplaced = spawnSync(
+        "/bin/sh",
+        ["-c", 'rmdir "$PWD" && exec "$0" "$@"', process.execPath, executable, "--help"],
+        { cwd: removed, encoding: "utf8", env: { ...process.env, HOME: directory } },
+      );
+
+      assert.equal(unplaced.status, 1);
+      assert.equal(unplaced.stdout, "");
+      assert.equal(unplaced.stderr.match(/ENOENT/g)?.length, 1, unplaced.stderr);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -1256,6 +1271,15 @@ await test("copilot enable sets the export up once, and reports then read both e
         [exports, "ok", 2],
       ],
     });
+
+    // Corrupt VS Code settings produce a ByHand step and exit 2 cleanly via CliExit.
+    writeFileSync(settings, "{corrupt");
+
+    const byHand = run(["copilot", "enable", "--vscode", "--dry-run"]);
+
+    assert.equal(byHand.status, 2);
+    assert.equal(byHand.stderr, "");
+    assert.match(byHand.stdout, /syntax error/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

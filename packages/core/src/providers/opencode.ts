@@ -1,5 +1,12 @@
 import { Option, Schema } from "effect";
-import { type BillingProvider, totalTokens, type UsageRecord } from "../model.ts";
+import {
+  type BillingProvider,
+  ModelId,
+  RecordId,
+  SessionId,
+  totalTokens,
+  type UsageRecord,
+} from "../model.ts";
 import { decodeJson, empty, malformed, skipped, type TranscriptParser } from "./shared.ts";
 
 // Usage is located before anything else is decoded, so a message known to carry it is never
@@ -19,7 +26,7 @@ const unattributedModel = "unknown";
 /** A legacy `storage/session` file: only when the session began, never its title or summary. */
 const decodeSession = Schema.decodeUnknownOption(
   Schema.Struct({
-    id: Schema.NonEmptyString,
+    id: SessionId.check(Schema.isMinLength(1)),
     time: Schema.Struct({ created: Schema.Number.check(Schema.isFinite()) }),
   }),
 );
@@ -42,8 +49,8 @@ export type OpencodeFile = "database" | "message" | "session";
  */
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.Struct({
-    id: Schema.NonEmptyString,
-    sessionID: Schema.NonEmptyString,
+    id: RecordId.check(Schema.isMinLength(1)),
+    sessionID: SessionId.check(Schema.isMinLength(1)),
     providerID: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
     modelID: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
     time: Schema.Struct({ created: Schema.Number.check(Schema.isFinite()) }),
@@ -93,13 +100,13 @@ function payer(
  */
 export function opencodeHistory(nativePath: (path: string) => string) {
   // When each legacy session began, by ID; databases mark copies themselves.
-  const sessions = new Map<string, number>();
+  const sessions = new Map<SessionId, number>();
   // The first original read for each provisional copy ID.
-  const originals = new Map<string, string>();
+  const originals = new Map<RecordId, RecordId>();
   // Message IDs a database marked as a fork's copies, which legacy files may repeat.
-  const copied = new Set<string>();
+  const copied = new Set<RecordId>();
   // Each deferred legacy message's provisional copy ID.
-  const pending = new Map<UsageRecord, string>();
+  const pending = new Map<UsageRecord, RecordId>();
 
   const native = (value: string | null | undefined) =>
     value === undefined || value === null || value === "" ? null : nativePath(value);
@@ -154,7 +161,7 @@ export function opencodeHistory(nativePath: (path: string) => string) {
         id: message.id,
         session: message.sessionID,
         timestamp: message.time.created,
-        model: message.modelID ?? unattributedModel,
+        model: ModelId.make(message.modelID ?? unattributedModel),
         cwd: native(message.path?.cwd) ?? native(message.directory),
         repository: null,
         tokens: counts,
@@ -162,16 +169,18 @@ export function opencodeHistory(nativePath: (path: string) => string) {
 
       const record = billingProvider === undefined ? own : { ...own, billingProvider };
 
-      const copyId = `fork:${JSON.stringify([
-        message.time.created,
-        message.providerID,
-        message.modelID,
-        tokens.input,
-        tokens.output,
-        tokens.reasoning,
-        tokens.cache.read,
-        tokens.cache.write,
-      ])}`;
+      const copyId = RecordId.make(
+        `fork:${JSON.stringify([
+          message.time.created,
+          message.providerID,
+          message.modelID,
+          tokens.input,
+          tokens.output,
+          tokens.reasoning,
+          tokens.cache.read,
+          tokens.cache.write,
+        ])}`,
+      );
 
       const warnings =
         message.modelID === undefined || message.modelID === null

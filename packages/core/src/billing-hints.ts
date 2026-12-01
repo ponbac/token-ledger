@@ -10,9 +10,15 @@ export class BillingHintsError extends Schema.TaggedError<BillingHintsError>()(
   },
 ) {}
 
+/** Incoming proxy X-Request-Id used to correlate Copilot requests with ChatGPT routing hints. */
+export const RequestId = Schema.NonEmptyString.pipe(Schema.brand("RequestId"));
+
+/** Incoming proxy request identifier, distinct from Copilot's composite record IDs. */
+export type RequestId = typeof RequestId.Type;
+
 const Hint = Schema.fromJsonString(
   Schema.Struct({
-    requestId: Schema.NonEmptyString,
+    requestId: RequestId,
     billingProvider: Schema.Literal("codex"),
     authMode: Schema.Literal("chatgpt"),
     repository: Schema.optionalKey(Schema.NonEmptyString),
@@ -39,7 +45,7 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
 
   if (Result.isFailure(entries)) {
     if (!location.required && Predicate.isTagged(entries.failure.reason, "NotFound"))
-      return new Map<string, ChatgptRequest>();
+      return new Map<RequestId, ChatgptRequest>();
 
     return yield* new BillingHintsError({
       message: "Cannot read the billing hints directory.",
@@ -47,7 +53,7 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
     });
   }
 
-  const repositories = new Map<string, Set<string>>();
+  const repositories = new Map<RequestId, Set<string>>();
 
   for (const entry of entries.success.toSorted()) {
     if (!entry.endsWith(".jsonl")) continue;
@@ -89,7 +95,7 @@ export const readBillingHints = Effect.fn("BillingHints.read")(function* (locati
   }
 
   return new Map(
-    [...repositories].map(([requestId, named]): [string, ChatgptRequest] => [
+    [...repositories].map(([requestId, named]): [RequestId, ChatgptRequest] => [
       requestId,
       { repository: named.size === 1 ? ([...named][0] ?? null) : null },
     ]),

@@ -16,14 +16,16 @@ import {
 } from "effect";
 
 import { type InstantRange, dayWindow } from "./calendar.ts";
-import { type ChatgptRequest, readBillingHints } from "./billing-hints.ts";
-import { safeCause, schemaCause } from "./errors.ts";
+import { type ChatgptRequest, type RequestId, readBillingHints } from "./billing-hints.ts";
+import { platformCause, safeCause, schemaCause } from "./errors.ts";
 import {
   type Coverage,
   type Day,
   type PriceBook,
   type Provider,
+  type RecordId,
   ReportRequest,
+  type ReportRequestInput,
   UsageReport,
   totalTokens,
   type ReportRow,
@@ -57,6 +59,7 @@ import {
   type ObservedPlan,
   type SyncBucket,
   SyncClient,
+  type SyncClientInput,
   type SyncCoverage,
   SyncPayload,
   hourRange,
@@ -114,13 +117,13 @@ export class Ledger extends Context.Service<
   Ledger,
   {
     readonly report: (
-      request: ReportRequest,
+      request: ReportRequestInput,
       onWarning?: WarningSink,
     ) => Effect.Effect<UsageReport, InvalidRequest | RepositoryHistoryError>;
     /** Hourly session buckets for upload; local paths and raw session IDs never enter the payload. */
     readonly syncPayload: (
-      request: ReportRequest,
-      client: SyncClient,
+      request: ReportRequestInput,
+      client: SyncClientInput,
       onWarning?: WarningSink,
     ) => Effect.Effect<SyncPayload, InvalidRequest | RepositoryHistoryError>;
     /**
@@ -130,8 +133,8 @@ export class Ledger extends Context.Service<
      * after a provider has pruned its history would replace stored usage with less.
      */
     readonly historyPayload: (
-      request: ReportRequest,
-      client: SyncClient,
+      request: ReportRequestInput,
+      client: SyncClientInput,
       onWarning?: WarningSink,
     ) => Effect.Effect<HistoryPayload, InvalidRequest | RepositoryHistoryError>;
     /**
@@ -143,7 +146,7 @@ export class Ledger extends Context.Service<
      * hints are not collected, and diagnostics are left to the sync that preceded it.
      */
     readonly repriceBuckets: (
-      request: ReportRequest,
+      request: ReportRequestInput,
       provider: Provider,
       range: InstantRange,
     ) => Effect.Effect<RepriceScan, InvalidRequest | RepositoryHistoryError>;
@@ -156,7 +159,7 @@ export class Ledger extends Context.Service<
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
 
-      const decode = Effect.fn("Ledger.decode")(function* (input: ReportRequest) {
+      const decode = Effect.fn("Ledger.decode")(function* (input: ReportRequestInput) {
         const request = yield* Schema.decodeEffect(ReportRequest)(input).pipe(
           Effect.mapError(
             (error) =>
@@ -201,6 +204,13 @@ export class Ledger extends Context.Service<
         notice?: (plan: ObservedPlan) => void,
         onWarning?: WarningSink,
       ) {
+        yield* Effect.annotateCurrentSpan({
+          rangeStart: range.start,
+          rangeEnd: range.end,
+          sourceCount: request.sources.length,
+          providerCount: new Set(request.sources.map((source) => source.provider)).size,
+        });
+
         const hints = yield* (
           notice !== undefined &&
           request.billingHints !== undefined &&
@@ -209,12 +219,12 @@ export class Ledger extends Context.Service<
                 Effect.provideService(FileSystem.FileSystem, fs),
                 Effect.provideService(Path.Path, path),
               )
-            : Effect.succeed(new Map<string, ChatgptRequest>())
+            : Effect.succeed(new Map<RequestId, ChatgptRequest>())
         ).pipe(Effect.result);
 
         const chatgptRequests = Result.isSuccess(hints)
           ? hints.success
-          : new Map<string, ChatgptRequest>();
+          : new Map<RequestId, ChatgptRequest>();
 
         // Only a sync reads the hints. Without them, which BYOK requests the proxy routed is
         // unknown, and a session log counts them all.
@@ -263,7 +273,7 @@ export class Ledger extends Context.Service<
           ) => Effect.Effect<void, RepositoryHistoryError>;
         }> = [];
 
-        const copilotExcluded = new Set<string>();
+        const copilotExcluded = new Set<RecordId>();
         // OpenCode matches a fork's copies to originals in any of its databases and files.
         const opencode = opencodeHistory((value) => path.normalize(value));
         // Antigravity learns numeric model IDs and merges aliases across roots before windowing.
@@ -361,6 +371,8 @@ export class Ledger extends Context.Service<
             file: string,
             info: FileSystem.File.Info,
           ) {
+            yield* Effect.annotateCurrentSpan({ provider: source.provider });
+
             const canonical = yield* fs.realPath(file);
             const identity = `${source.provider}:${canonical}`;
             const settled = settledBefore(path, source, file, info, range.start - modifiedSlack);
@@ -495,12 +507,23 @@ export class Ledger extends Context.Service<
               if (Predicate.isTagged(result.failure, "@token-ledger/core/RepositoryHistoryError"))
                 return yield* result.failure;
 
-              if (
+              const isMissingRoot =
                 entry === source.path &&
                 Predicate.isTagged(result.failure, "PlatformError") &&
-                Predicate.isTagged(result.failure.reason, "NotFound")
-              )
+                Predicate.isTagged(result.failure.reason, "NotFound");
+
+              if (isMissingRoot) {
                 missingRoot = true;
+              } else {
+                yield* Effect.logDebug("Source entry could not be read", {
+                  provider: source.provider,
+                  kind: result.failure._tag,
+                  cause: Predicate.isTagged(result.failure, "PlatformError")
+                    ? platformCause("Ledger.scanEntry", result.failure)
+                    : result.failure.cause,
+                });
+              }
+
               failedFiles++;
               warnings.add("A source path could not be read; totals may be incomplete.");
             }
@@ -552,7 +575,7 @@ export class Ledger extends Context.Service<
           }));
         }
 
-        const requests = new Map<string, Array<(typeof copilotCopies)[number]>>();
+        const requests = new Map<RecordId, Array<(typeof copilotCopies)[number]>>();
 
         for (const copy of copilotCopies)
           requests.set(copy.record.id, [...(requests.get(copy.record.id) ?? []), copy]);
@@ -600,7 +623,7 @@ export class Ledger extends Context.Service<
       });
 
       const report = Effect.fn("Ledger.report")(function* (
-        input: ReportRequest,
+        input: ReportRequestInput,
         onWarning?: WarningSink,
       ) {
         const decoded = yield* decode(input);
@@ -667,8 +690,8 @@ export class Ledger extends Context.Service<
       });
 
       const payloadFrom = Effect.fn("Ledger.payloadFrom")(function* (
-        input: ReportRequest,
-        clientInput: SyncClient,
+        input: ReportRequestInput,
+        clientInput: SyncClientInput,
         history: boolean,
         onWarning?: WarningSink,
       ) {
@@ -757,7 +780,7 @@ export class Ledger extends Context.Service<
       });
 
       const repriceBuckets = Effect.fn("Ledger.repriceBuckets")(function* (
-        input: ReportRequest,
+        input: ReportRequestInput,
         provider: Provider,
         range: InstantRange,
       ) {

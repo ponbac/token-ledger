@@ -1,9 +1,8 @@
-import { homedir, userInfo } from "node:os";
-
 import { platformCause } from "@token-ledger/core/errors";
 import { Data, Effect, FileSystem, Match, Option, Path, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { HostEnvironment } from "./host.ts";
 import { configHome, scheduleSettled, settingsDirectory, settleSchedule } from "./settings.ts";
 
 /** The OS scheduler could not be used, or a value cannot be written safely into its job. */
@@ -641,14 +640,20 @@ export function taskScheduler(file: string): Scheduler {
 /** The scheduler for this platform, or a `ScheduleError` where none is supported. */
 export const hostScheduler = Effect.gen(function* () {
   const path = yield* Path.Path;
-  const home = homedir();
+  const host = yield* HostEnvironment;
 
-  const units = Option.getOrElse(yield* configHome, () => path.join(home, ".config"));
-  const platform: NodeJS.Platform = process.platform;
+  const units = Option.getOrElse(yield* configHome, () => path.join(host.home, ".config"));
 
-  return yield* Match.value(platform).pipe(
+  return yield* Match.value(host.platform).pipe(
     Match.when("linux", () => Effect.succeed(systemdTimer(path.join(units, "systemd", "user")))),
-    Match.when("darwin", () => Effect.succeed(launchAgent(home, userInfo().uid))),
+    Match.when("darwin", () =>
+      Option.isSome(host.effectiveUid)
+        ? Effect.succeed(launchAgent(host.home, host.effectiveUid.value))
+        : new ScheduleError({
+            message:
+              "Cannot determine the macOS user ID for launchd; schedule token-ledger sync yourself.",
+          }),
+    ),
     Match.when("win32", () =>
       settingsDirectory.pipe(
         Effect.map((directory) => taskScheduler(path.join(directory, `${unit}.js`))),
@@ -657,7 +662,7 @@ export const hostScheduler = Effect.gen(function* () {
     Match.orElse(
       () =>
         new ScheduleError({
-          message: `No scheduler is supported on ${platform}; schedule token-ledger sync yourself.`,
+          message: `No scheduler is supported on ${host.platform}; schedule token-ledger sync yourself.`,
         }),
     ),
   );
