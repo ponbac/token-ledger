@@ -364,6 +364,12 @@ export function addUsage(
   };
 }
 
+const dayMs = 86_400_000;
+
+function current(book: PriceBook, now: number): boolean {
+  return book.fetchedAt !== null && now - Date.parse(book.fetchedAt) < dayMs;
+}
+
 /**
  * Downloads only a public rate table, caching a decoded snapshot; sends nothing about local
  * usage. The snapshot carries long-context and speed tiers, so callers keep it in a file that no
@@ -374,7 +380,6 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
   offline: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const now = yield* Clock.currentTimeMillis;
 
   yield* Effect.annotateCurrentSpan({ offline });
@@ -406,10 +411,7 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
           prices: previous.prices,
         });
 
-  if (
-    reused !== null &&
-    (offline || (reused.fetchedAt !== null && now - Date.parse(reused.fetchedAt) < 86_400_000))
-  ) {
+  if (reused !== null && (offline || current(reused, now))) {
     yield* Effect.annotateCurrentSpan({ status: reused.status });
 
     return reused;
@@ -427,6 +429,15 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
 
     return unavailable;
   }
+
+  return yield* downloadPrices(cachePath, reused ?? unavailable);
+});
+
+const downloadPrices = Effect.fn("Pricing.download")(function* (
+  cachePath: string,
+  fallback: PriceBook,
+) {
+  const now = yield* Clock.currentTimeMillis;
 
   const fetched = yield* Effect.gen(function* () {
     const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
@@ -485,15 +496,27 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
     ),
   );
 
-  if (Option.isNone(fetched)) {
-    const fallback = reused ?? unavailable;
+  if (Option.isNone(fetched) || Object.keys(fetched.value.prices).length === 0) {
     yield* Effect.annotateCurrentSpan({ status: fallback.status });
 
     return fallback;
   }
 
   const book = fetched.value;
-  // A read-only or unavailable cache must not discard successfully fetched rates.
+  yield* saveCache(cachePath, Schema.encodeEffect(Schema.fromJsonString(PriceBook))(book));
+
+  yield* Effect.annotateCurrentSpan({ status: book.status });
+
+  return book;
+});
+
+// A read-only or unavailable cache must not discard successfully fetched rates.
+const saveCache = Effect.fn("Pricing.saveCache")(function* (
+  cachePath: string,
+  encode: Effect.Effect<string, Schema.SchemaError>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(cachePath), { recursive: true });
 
@@ -502,7 +525,7 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
       prefix: "prices-",
     });
 
-    const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(PriceBook))(book);
+    const serialized = yield* encode;
     yield* fs.writeFileString(temporary, serialized);
     yield* fs.rename(temporary, cachePath);
   }).pipe(
@@ -516,11 +539,82 @@ export const loadPrices = Effect.fn("Pricing.load")(function* (
       ),
     ),
   );
-
-  yield* Effect.annotateCurrentSpan({ status: book.status });
-
-  return book;
 });
+
+type PriceLookup = Pick<UsageRecord, "provider" | "billingProvider" | "model" | "timestamp">;
+
+export type OnMissingPrice = (record: PriceLookup) => void;
+
+const checkedPrices = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Finite));
+
+/** Keep only one lookup per missing route. Never persist or send local model names. */
+export function missingPrices() {
+  const missing = new Map<string, PriceLookup>();
+
+  const observe: OnMissingPrice = ({ provider, billingProvider, model, timestamp }) => {
+    const key = JSON.stringify([provider, billingProvider, model]);
+
+    if (missing.has(key)) return;
+
+    const lookup = { provider, model, timestamp };
+
+    missing.set(key, billingProvider === undefined ? lookup : { ...lookup, billingProvider });
+  };
+
+  // A previous fetch, even one for a different provider, checked the whole vendor table.
+  // Remember each miss separately so alternating scan windows cannot trigger a download loop.
+  const refresh = Effect.fn("Pricing.refresh")(function* (
+    cachePath: string,
+    vendor: PriceBook,
+    overrides: Readonly<Record<string, ModelPrice>> | undefined,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+
+    if (missing.size === 0 || !current(vendor, now)) return;
+
+    const fs = yield* FileSystem.FileSystem;
+    const file = cachePath + ".misses";
+
+    const saved = yield* fs.readFileString(file).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(checkedPrices)),
+      Effect.catchTag(["PlatformError", "SchemaError"], (error) =>
+        Effect.logDebug("No usable price miss cache", error._tag).pipe(Effect.as({})),
+      ),
+    );
+
+    const checked = new Map(
+      Object.entries(saved).filter(([, at]) => now - at < dayMs && at <= now),
+    );
+
+    const lookups = [...missing].map(([key, record]) => ({
+      hash: createHash("sha256").update(key).digest("hex"),
+      record,
+    }));
+
+    if (vendor.status === "cached" && lookups.every(({ hash }) => checked.has(hash))) return;
+
+    const latest = vendor.status === "fresh" ? vendor : yield* downloadPrices(cachePath, vendor);
+
+    if (latest.status !== "fresh") return;
+
+    const pricing = configuredPricing(latest, overrides);
+    let gained = false;
+
+    for (const { hash, record } of lookups) {
+      if (resolve(record, pricing) === undefined) checked.set(hash, now);
+      else {
+        checked.delete(hash);
+        gained = true;
+      }
+    }
+
+    yield* saveCache(file, Schema.encodeEffect(checkedPrices)(Object.fromEntries(checked)));
+
+    return gained ? pricing : undefined;
+  });
+
+  return { observe, refresh };
+}
 
 /**
  * Bumped whenever a request's price can change for the same history and rates: the arithmetic,
@@ -640,7 +734,7 @@ function vendorLookup(book: PriceBook, model: string): ModelPrice | undefined {
  * model the card lacks, then the vendor's. Everything else takes the vendor's; Antigravity
  * additionally falls back through its effort and routing aliases when exact lookup misses.
  */
-function resolve(record: UsageRecord, vendor: PriceBook): ModelPrice | undefined {
+function resolve(record: PriceLookup, vendor: PriceBook): ModelPrice | undefined {
   if (!copilotPaid(record)) {
     const direct = vendorLookup(vendor, record.model);
 
@@ -720,10 +814,19 @@ export interface RecordCost {
  * rate where there is one. A cache read or write the price has no rate for leaves the record
  * unpriced, never free.
  */
-export function priceRecord(record: UsageRecord, vendor: PriceBook): RecordCost {
+export function priceRecord(
+  record: UsageRecord,
+  vendor: PriceBook,
+  onMissingPrice?: OnMissingPrice,
+): RecordCost {
   const price = resolve(record, vendor);
 
-  if (price === undefined) return { usd: null, base: null };
+  if (price === undefined) {
+    onMissingPrice?.(record);
+
+    return { usd: null, base: null };
+  }
+
   const { input, cacheRead, cacheWrite, output } = record.tokens;
   const tier = tierFor(price, record.aggregate === true ? 0 : input + cacheRead + cacheWrite);
   const rates = ratesFor(tier, record.speed ?? "standard");
