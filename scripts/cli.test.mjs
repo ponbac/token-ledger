@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { Match, Schema } from "effect";
 
@@ -56,6 +56,138 @@ const decodeAddress = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Fini
 const decodeSettings = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ server: Schema.String, token: Schema.String })),
 );
+
+await test("reports and syncs refresh cached prices once for newly missing models", () => {
+  const directory = mkdtempSync(join(tmpdir(), "token-ledger-prices-"));
+
+  try {
+    const cache = join(directory, "token-ledger/prices-v3.json");
+    const stub = join(directory, "rates.mjs");
+    const calls = join(directory, "calls");
+    const source = join(directory, "usage.jsonl");
+
+    mkdirSync(dirname(cache));
+    writeFileSync(calls, "");
+    writeFileSync(
+      stub,
+      `import { appendFileSync } from "node:fs";
+      globalThis.fetch = async (url) => {
+        appendFileSync("calls", String(url) + "\\n");
+        if (process.env.FAIL === "empty") return Response.json({ invalid: {} });
+        if (process.env.FAIL) return new Response(null, { status: 503 });
+        return Response.json({
+          newlyListed: { input_cost_per_token: 0.000002, output_cost_per_token: 0.00001 }
+        });
+      };`,
+    );
+
+    /** @param {number} age */
+    const seed = (age) =>
+      writeFileSync(
+        cache,
+        JSON.stringify({
+          status: "fresh",
+          fetchedAt: new Date(Date.now() - age).toISOString(),
+          source: "https://example.com/prices",
+          prices: {},
+        }),
+      );
+
+    /** @param {string} model @param {string[]} args @param {"empty" | "503"} [fail] */
+    const run = (model, args, fail) => {
+      writeFileSync(
+        source,
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "test",
+          timestamp: "2026-09-22T12:00:00Z",
+          message: { id: "fixture", model, usage: { input_tokens: 10, output_tokens: 2 } },
+        }) + "\n",
+      );
+      writeFileSync(
+        join(directory, "token-ledger.json"),
+        JSON.stringify({
+          sources: [{ provider: "claude", path: source }],
+          prices: { configured: { input: 1, output: 1, cacheRead: null, cacheWrite: null } },
+        }),
+      );
+      writeFileSync(calls, "");
+
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(stub).href,
+          join(packageDirectory, "dist/main.js"),
+          ...args,
+          "--since",
+          "2026-09-22",
+          "--until",
+          "2026-09-22",
+          "--time-zone",
+          "UTC",
+        ],
+        {
+          cwd: directory,
+          encoding: "utf8",
+          timeout: 30000,
+          env: {
+            ...process.env,
+            HOME: directory,
+            USERPROFILE: directory,
+            LOCALAPPDATA: directory,
+            XDG_DATA_HOME: directory,
+            XDG_CONFIG_HOME: directory,
+            XDG_CACHE_HOME: directory,
+            TOKEN_LEDGER_SERVER: undefined,
+            TOKI_API_TOKEN: undefined,
+            FAIL: fail,
+          },
+        },
+      );
+
+      assert.equal(result.status, 0, result.stderr);
+      const requests = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+
+      for (const url of requests)
+        assert.equal(
+          url,
+          "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+        );
+
+      const row =
+        args[0] === "sync"
+          ? decodePayload(result.stdout).buckets[0]
+          : decodeReport(result.stdout).rows[0];
+
+      assert.ok(row);
+
+      return [requests.length, row.estimatedCostUsd];
+    };
+
+    const report = ["report", "--json"];
+    seed(1000);
+    assert.deepEqual(run("configured", report), [0, 0.000012]);
+    assert.deepEqual(run("newlyListed", [...report, "--offline"]), [0, null]);
+    assert.deepEqual(run("newlyListed", report, "503"), [1, null]);
+    const previous = readFileSync(cache, "utf8");
+
+    assert.deepEqual(run("newlyListed", report, "empty"), [1, null]);
+    assert.equal(readFileSync(cache, "utf8"), previous);
+    assert.deepEqual(run("newlyListed", report), [1, 0.00004]);
+    assert.deepEqual(run("newlyListed", report), [0, 0.00004]);
+    seed(1000);
+    assert.deepEqual(run("newlyListed", ["sync", "--dry-run"]), [1, 0.00004]);
+    assert.deepEqual(run("private-a", report), [1, null]);
+    assert.deepEqual(run("private-b", report), [1, null]);
+    assert.deepEqual(run("private-a", report), [0, null]);
+    assert.doesNotMatch(readFileSync(cache + ".misses", "utf8"), /private-[ab]/);
+    seed(90_000_000);
+    assert.deepEqual(run("unknown", report, "503"), [1, null]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 await test("packaged sync keeps repository attribution after the checkout is removed", () => {
   const directory = mkdtempSync(join(tmpdir(), "token-ledger-history-cli-"));

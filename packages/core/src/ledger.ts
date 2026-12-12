@@ -32,7 +32,7 @@ import {
   type Source,
   type UsageRecord,
 } from "./model.ts";
-import { addUsage, priceRecord } from "./pricing.ts";
+import { type OnMissingPrice, addUsage, priceRecord } from "./pricing.ts";
 import { type Attribution, projectResolver } from "./projects.ts";
 import type { RepositoryHistoryError } from "./repository-history.ts";
 import { AntigravityDatabaseError, readAntigravityDatabase } from "./providers/antigravity-db.ts";
@@ -119,12 +119,14 @@ export class Ledger extends Context.Service<
     readonly report: (
       request: ReportRequestInput,
       onWarning?: WarningSink,
+      onMissingPrice?: OnMissingPrice,
     ) => Effect.Effect<UsageReport, InvalidRequest | RepositoryHistoryError>;
     /** Hourly session buckets for upload; local paths and raw session IDs never enter the payload. */
     readonly syncPayload: (
       request: ReportRequestInput,
       client: SyncClientInput,
       onWarning?: WarningSink,
+      onMissingPrice?: OnMissingPrice,
     ) => Effect.Effect<SyncPayload, InvalidRequest | RepositoryHistoryError>;
     /**
      * As `syncPayload`, with the window begun early enough to hold all usage found before
@@ -136,6 +138,7 @@ export class Ledger extends Context.Service<
       request: ReportRequestInput,
       client: SyncClientInput,
       onWarning?: WarningSink,
+      onMissingPrice?: OnMissingPrice,
     ) => Effect.Effect<HistoryPayload, InvalidRequest | RepositoryHistoryError>;
     /**
      * One provider's hourly session buckets in `range`, half-open on whole UTC hours, built as
@@ -625,6 +628,7 @@ export class Ledger extends Context.Service<
       const report = Effect.fn("Ledger.report")(function* (
         input: ReportRequestInput,
         onWarning?: WarningSink,
+        onMissingPrice?: OnMissingPrice,
       ) {
         const decoded = yield* decode(input);
 
@@ -647,7 +651,7 @@ export class Ledger extends Context.Service<
           window.dayOf,
           (record, { project }, day) => {
             const key = JSON.stringify([project, day, record.provider, record.model]);
-            const { usd, base } = priceRecord(record, request.pricing);
+            const { usd, base } = priceRecord(record, request.pricing, onMissingPrice);
 
             rows.set(key, {
               project,
@@ -694,6 +698,7 @@ export class Ledger extends Context.Service<
         clientInput: SyncClientInput,
         history: boolean,
         onWarning?: WarningSink,
+        onMissingPrice?: OnMissingPrice,
       ) {
         const request = yield* decode(input);
 
@@ -711,7 +716,7 @@ export class Ledger extends Context.Service<
         const requested = hourRange(dayWindow(request.since, request.until, request.timeZone));
         // A history opens every file however old, and its window is settled afterwards.
         const from = history ? Math.min(historyFloor, requested.start) : requested.start;
-        const buckets = sessionBuckets(request.pricing);
+        const buckets = sessionBuckets(request.pricing, onMissingPrice);
         const hints = planHints();
         let earliest = requested.start;
         // Taken before reading, so the payload holds every record written before it. The server
@@ -822,10 +827,13 @@ export class Ledger extends Context.Service<
 
       return Ledger.of({
         report,
-        syncPayload: (request, client, onWarning) =>
-          Effect.map(payloadFrom(request, client, false, onWarning), ({ payload }) => payload),
-        historyPayload: (request, client, onWarning) =>
-          payloadFrom(request, client, true, onWarning),
+        syncPayload: (request, client, onWarning, onMissingPrice) =>
+          Effect.map(
+            payloadFrom(request, client, false, onWarning, onMissingPrice),
+            ({ payload }) => payload,
+          ),
+        historyPayload: (request, client, onWarning, onMissingPrice) =>
+          payloadFrom(request, client, true, onWarning, onMissingPrice),
         repriceBuckets,
       });
     }),

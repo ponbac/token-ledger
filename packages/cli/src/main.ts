@@ -12,7 +12,12 @@ import {
   ReportRequest,
   type Source,
 } from "@token-ledger/core/model";
-import { configuredPricing, loadPrices } from "@token-ledger/core/pricing";
+import {
+  configuredPricing,
+  loadPrices,
+  missingPrices,
+  type OnMissingPrice,
+} from "@token-ledger/core/pricing";
 import { opencodeDatabaseName } from "@token-ledger/core/providers/opencode-db";
 import { SyncPayload } from "@token-ledger/core/sync";
 import {
@@ -317,10 +322,8 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
   );
 
   // Snapshots from before long-context and speed tiers were decoded lack them, so they live elsewhere.
-  const basePrices = yield* loadPrices(
-    path.join(expand(cacheRoot), "token-ledger", "prices-v3.json"),
-    flags.offline,
-  );
+  const cachePath = path.join(expand(cacheRoot), "token-ledger", "prices-v3.json");
+  const basePrices = yield* loadPrices(cachePath, flags.offline);
 
   const pricing = configuredPricing(basePrices, configuration.prices);
 
@@ -373,7 +376,39 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
     ),
   );
 
-  return { request, today };
+  // Only a newly priced model warrants a second scan: aggregate totals cannot recover
+  // per-request context and speed tiers. Keep the final book for sync retries and repricing.
+  const scan = Effect.fnUntraced(function* <A, E, R>(
+    run: (
+      input: ReportRequest,
+      warn: (message: string) => Effect.Effect<void>,
+      onMissingPrice?: OnMissingPrice,
+    ) => Effect.Effect<A, E, R>,
+  ) {
+    const misses = missingPrices();
+    const seen = new Set<string>();
+
+    const warn = (message: string) => {
+      if (seen.has(message)) return Effect.void;
+      seen.add(message);
+
+      return Console.error(message);
+    };
+
+    const result = yield* run(request, warn, flags.offline ? undefined : misses.observe);
+
+    const updated = flags.offline
+      ? undefined
+      : yield* misses.refresh(cachePath, basePrices, configuration.prices);
+
+    if (updated === undefined) return { request, result };
+
+    const refreshed = { ...request, pricing: updated };
+
+    return { request: refreshed, result: yield* run(refreshed, warn) };
+  });
+
+  return { request, today, scan };
 });
 
 const report = Command.make(
@@ -397,9 +432,9 @@ const report = Command.make(
   },
   Effect.fn("CLI.report")(function* (flags) {
     const host = yield* HostEnvironment;
-    const { request } = yield* usageRequest(flags, (today) => `${today.slice(0, 7)}-01`);
+    const { scan } = yield* usageRequest(flags, (today) => `${today.slice(0, 7)}-01`);
     const ledger = yield* Ledger;
-    const result = yield* ledger.report(request, Console.error);
+    const { result } = yield* scan(ledger.report);
 
     const output = Match.value(flags.json ? "json" : flags.format).pipe(
       Match.when("json", () => JSON.stringify(result, null, 2)),
@@ -469,7 +504,11 @@ const sync = Command.make(
     const until = Option.getOrUndefined(flags.until);
 
     // One file cannot stand in for a provider's history: the server would replace the rest.
-    const { request, today } = yield* usageRequest({ ...flags, source: Option.none() }, (today) =>
+    const {
+      request: initial,
+      today,
+      scan,
+    } = yield* usageRequest({ ...flags, source: Option.none() }, (today) =>
       addDays(until ?? today, -13),
     );
 
@@ -512,15 +551,16 @@ const sync = Command.make(
           reachable
             ? "Could not ask the server whether this machine has uploaded before"
             : "No server and API token to ask whether this machine has uploaded before"
-        }, so the window is ${request.since} through ${request.until}. If this is its first upload, send its earlier history with --since.`,
+        }, so the window is ${initial.since} through ${initial.until}. If this is its first upload, send its earlier history with --since.`,
       );
 
-    const first = whole
-      ? yield* ledger.historyPayload(request, client, Console.error)
-      : {
-          payload: yield* ledger.syncPayload(request, client, Console.error),
-          since: request.since,
-        };
+    const { request, result: first } = yield* scan((input, warn, onMissingPrice) =>
+      whole
+        ? ledger.historyPayload(input, client, warn, onMissingPrice)
+        : ledger
+            .syncPayload(input, client, warn, onMissingPrice)
+            .pipe(Effect.map((payload) => ({ payload, since: input.since }))),
+    );
 
     if (whole)
       yield* Console.error(

@@ -508,6 +508,16 @@ uses the network for this public pricing request; `sync` also uploads aggregated
 described below. `--offline` uses cached prices and config overrides. A failed refresh falls
 back to cached prices, with the snapshot timestamp retained in JSON.
 
+When an online report or sync finds a model missing from a still-valid cache, it downloads
+the public table once more. It sends no model names or usage. If a missing rate appears,
+Token Ledger scans the same window again to price individual requests. This can take extra
+time on a first sync that reads the entire history. A failed download keeps the cached rates
+and can be retried on the next online run. Offline runs never refresh.
+
+To avoid repeat downloads for unpublished models, `prices-v3.json.misses` beside the cache
+stores hashes of missing provider, payer and model combinations with their last successful
+check time. Each check lasts 24 hours. The usual daily refresh still applies.
+
 Each request is priced on its own, before any aggregation:
 
 - **Long context.** A request's context is its uncached input, cache reads, and cache
