@@ -41,7 +41,7 @@ import { Command, Flag, Prompt } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 
 import metadata from "../package.json" with { type: "json" };
-import { antigravitySources, expandUserPath } from "./antigravity.ts";
+import { antigravitySources, expandUserPath, resolveT3CodeHome } from "./antigravity.ts";
 import { billingHintsDirectory, dataHome, tokenLedgerDataDirectory } from "./billing-hints.ts";
 
 import {
@@ -360,6 +360,11 @@ const usageRequest = Effect.fn("CLI.usageRequest")(function* (
             directory: expand(configuration.billingHintsDirectory, path.dirname(configFile)),
             required: true,
           },
+    // Attributes delegated T3 Code worktrees without Git to the thread that spawned them.
+    t3Code: {
+      home: resolveT3CodeHome(host.home, envT3Home, (...parts) => path.join(...parts), expand),
+      required: !flags.dryRun,
+    },
     since: Option.getOrElse(flags.since, () => defaultSince(today)),
     until: Option.getOrElse(flags.until, () => today),
     timeZone,

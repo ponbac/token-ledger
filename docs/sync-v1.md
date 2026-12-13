@@ -162,6 +162,10 @@ declared subscriptions, which remain authoritative; a missing hint proves nothin
 - `unattributed`: usage whose only attribution is a local directory or local-path
   remote, or that has no project metadata at all.
 
+Usage in a T3 Code delegated worktree without Git of its own carries the key of the thread
+that spawned it, by the same rules: the network remote of the nearest ancestor thread's Git
+repository, or `unattributed`.
+
 Text fields (`machine.label`, `clientVersion`, `timeZone`, `pricing.source`, `project`,
 `model`, and `plan`) contain no NUL characters and at most 512 characters (code points).
 The client replaces NULs in provider data with U+FFFD and truncates longer values.

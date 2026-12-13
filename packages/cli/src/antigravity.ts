@@ -22,6 +22,7 @@ export function expandUserPath(path: Path.Path, home: string, value: string, bas
 /**
  * Resolves `T3CODE_HOME` by trimming surrounding whitespace and falling back to `<home>/.t3`
  * when unset or blank, delegating tilde expansion and resolution to the shared `expand` callback.
+ * Antigravity discovery and T3 Code thread lineage both read from it.
  */
 export function resolveT3CodeHome(
   home: string,
