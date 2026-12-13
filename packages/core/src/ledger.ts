@@ -13,6 +13,7 @@ import {
   Result,
   Schema,
   Stream,
+  type Types,
 } from "effect";
 
 import { type InstantRange, dayWindow } from "./calendar.ts";
@@ -33,8 +34,13 @@ import {
   type UsageRecord,
 } from "./model.ts";
 import { type OnMissingPrice, addUsage, priceRecord } from "./pricing.ts";
-import { type Attribution, projectResolver } from "./projects.ts";
-import type { RepositoryHistoryError } from "./repository-history.ts";
+import {
+  type Attribution,
+  type AttributionError,
+  isAttributionError,
+  projectResolver,
+} from "./projects.ts";
+import { t3Lineage } from "./t3-lineage.ts";
 import { AntigravityDatabaseError, readAntigravityDatabase } from "./providers/antigravity-db.ts";
 import { antigravityHistory, parseAntigravityDatabase } from "./providers/antigravity.ts";
 import { claudeParser } from "./providers/claude.ts";
@@ -120,14 +126,14 @@ export class Ledger extends Context.Service<
       request: ReportRequestInput,
       onWarning?: WarningSink,
       onMissingPrice?: OnMissingPrice,
-    ) => Effect.Effect<UsageReport, InvalidRequest | RepositoryHistoryError>;
+    ) => Effect.Effect<UsageReport, InvalidRequest | AttributionError>;
     /** Hourly session buckets for upload; local paths and raw session IDs never enter the payload. */
     readonly syncPayload: (
       request: ReportRequestInput,
       client: SyncClientInput,
       onWarning?: WarningSink,
       onMissingPrice?: OnMissingPrice,
-    ) => Effect.Effect<SyncPayload, InvalidRequest | RepositoryHistoryError>;
+    ) => Effect.Effect<SyncPayload, InvalidRequest | AttributionError>;
     /**
      * As `syncPayload`, with the window begun early enough to hold all usage found before
      * `since` as well. `since` in the result is the local day the window then starts on. Meant
@@ -139,7 +145,7 @@ export class Ledger extends Context.Service<
       client: SyncClientInput,
       onWarning?: WarningSink,
       onMissingPrice?: OnMissingPrice,
-    ) => Effect.Effect<HistoryPayload, InvalidRequest | RepositoryHistoryError>;
+    ) => Effect.Effect<HistoryPayload, InvalidRequest | AttributionError>;
     /**
      * One provider's hourly session buckets in `range`, half-open on whole UTC hours, built as
      * `syncPayload` builds an upload's: the same sources, project mappings, billing hints,
@@ -152,7 +158,7 @@ export class Ledger extends Context.Service<
       request: ReportRequestInput,
       provider: Provider,
       range: InstantRange,
-    ) => Effect.Effect<RepriceScan, InvalidRequest | RepositoryHistoryError>;
+    ) => Effect.Effect<RepriceScan, InvalidRequest | AttributionError>;
   }
 >()("token-ledger/Ledger") {
   /** Filesystem implementation. All mutable aggregation and deduplication state belongs to a single call. */
@@ -177,6 +183,7 @@ export class Ledger extends Context.Service<
         if (
           (request.repositoryHistory !== undefined &&
             !path.isAbsolute(request.repositoryHistory.directory)) ||
+          (request.t3Code !== undefined && !path.isAbsolute(request.t3Code.home)) ||
           (request.billingHints !== undefined &&
             !path.isAbsolute(request.billingHints.directory)) ||
           request.sources.some((source) => !path.isAbsolute(source.path)) ||
@@ -186,7 +193,7 @@ export class Ledger extends Context.Service<
         ) {
           return yield* new InvalidRequest({
             message:
-              "Source, repository history, billing hint, and project mapping paths must be absolute.",
+              "Source, repository history, billing hint, T3 Code home, and project mapping paths must be absolute.",
           });
         }
 
@@ -243,10 +250,19 @@ export class Ledger extends Context.Service<
             ) ?? Effect.void
           );
 
+        const lineage =
+          request.t3Code === undefined
+            ? undefined
+            : yield* t3Lineage(request.t3Code, onWarning).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+              );
+
         const projects = yield* projectResolver(
           request.projects,
           request.repositoryHistory,
           onWarning,
+          lineage,
         ).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
@@ -259,9 +275,9 @@ export class Ledger extends Context.Service<
         // Built once every source is read, when its duplicate count is final.
         const coverage: Array<() => Coverage> = [];
         // A fork's copies wait for every source, so whichever file holds the original wins.
-        const inherited: Array<Effect.Effect<void, RepositoryHistoryError>> = [];
+        const inherited: Array<Effect.Effect<void, AttributionError>> = [];
         // Records only every source can classify as originals or copies; run before the copies.
-        const deferred: Array<Effect.Effect<void, RepositoryHistoryError>> = [];
+        const deferred: Array<Effect.Effect<void, AttributionError>> = [];
 
         // Copilot records wait for every source, then each request's copies merge: a session
         // log's copy wins whatever the order of sources, an export's names a repository the
@@ -273,7 +289,7 @@ export class Ledger extends Context.Service<
           readonly place: (
             record: UsageRecord,
             slot: Slot,
-          ) => Effect.Effect<void, RepositoryHistoryError>;
+          ) => Effect.Effect<void, AttributionError>;
         }> = [];
 
         const copilotExcluded = new Set<RecordId>();
@@ -507,8 +523,7 @@ export class Ledger extends Context.Service<
             }).pipe(Effect.result);
 
             if (Result.isFailure(result)) {
-              if (Predicate.isTagged(result.failure, "@token-ledger/core/RepositoryHistoryError"))
-                return yield* result.failure;
+              if (isAttributionError(result.failure)) return yield* result.failure;
 
               const isMissingRoot =
                 entry === source.path &&
@@ -632,13 +647,13 @@ export class Ledger extends Context.Service<
       ) {
         const decoded = yield* decode(input);
 
-        const request: ReportRequest =
-          decoded.repositoryHistory === undefined
-            ? decoded
-            : {
-                ...decoded,
-                repositoryHistory: { ...decoded.repositoryHistory, required: false },
-              };
+        // A local report warns about unreadable attribution state rather than stopping.
+        const request: Types.Mutable<ReportRequest> = { ...decoded };
+
+        if (decoded.repositoryHistory !== undefined)
+          request.repositoryHistory = { ...decoded.repositoryHistory, required: false };
+
+        if (decoded.t3Code !== undefined) request.t3Code = { ...decoded.t3Code, required: false };
 
         const window = dayWindow(request.since, request.until, request.timeZone);
         const rows = new Map<string, ReportRow>();

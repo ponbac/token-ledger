@@ -457,7 +457,8 @@ Attribution order:
 1. `--project` or the source's fixed `project`.
 2. The most specific matching directory prefix.
 3. A matching repository mapping.
-4. The Git remote, Git root, or recorded working directory.
+4. The Git remote, Git root, or recorded working directory. A T3 Code worktree without Git
+   of its own takes these from the thread that spawned it (below).
 5. `Unassigned` when there is no usable metadata.
 
 SSH and HTTPS remotes share a canonical identity. Local worktrees resolve through
@@ -480,6 +481,36 @@ a real upload rather than replacing known attribution with missing metadata.
 Local reports and dry runs warn about history failures and continue; they also
 remember identities when the history directory is writable.
 This history cannot recover directories deleted before the first scan with it.
+
+### T3 Code delegated worktrees
+
+T3 Code runs a delegated task in its own worktree under `${T3CODE_HOME:-~/.t3}/worktrees`.
+When the spawning thread's folder is not a Git checkout, as in T3 Code's scratch folder,
+those worktrees are plain directories, and each would otherwise be reported as a project
+of its own: a fan-out of hundreds of delegates becomes hundreds of small rows. A worktree
+there that has no Git of its own is attributed to the thread that spawned its thread
+instead: the nearest ancestor thread's Git repository, or, when none of them has one, the
+folder of the thread that started the work, so the whole fan-out is one row. A Git root
+inside the worktree still wins, and a repository enclosing T3 Code's home, such as a
+dotfiles repository in your home directory, does not claim a worktree whose lineage is
+known. A worktree T3 Code has no lineage for is attributed as any other directory.
+
+The lineage comes from T3 Code's state database, `userdata/statev2.sqlite` (and
+`dev/statev2.sqlite`) under T3 Code's home. It is opened read-only, only when a worktree
+needs it, and only thread IDs, parent and root thread IDs, worktree paths, and project
+folders are selected; messages and titles are never read. A worktree two threads with
+different parents worked in is ambiguous and is attributed as any other directory. Without
+T3 Code there is nothing to read and nothing changes. A database Token Ledger does not
+recognise, after a T3 Code upgrade, gives a warning and attribution as without T3 Code.
+One that exists but cannot be read stops a real upload, as unreadable repository history
+does, rather than moving delegated work back to `unattributed`; reports and dry runs warn
+and continue. Set `T3CODE_HOME` when T3 Code's home is elsewhere.
+
+Inherited attribution follows the same sharing rules: a network Git remote is uploaded as
+the project, and a local folder as `unattributed`. The next sync re-attributes its
+window, normally 14 days; for earlier usage run `token-ledger sync --since YYYY-MM-DD`.
+Until then, [repricing](#repricing-older-usage) leaves those older hours unmatched, because
+their stored project is still `unattributed`.
 
 Grok logs currently lack project metadata in the usage parser. Copilot CLI can put
 repository metadata on a parent agent span rather than the counted request span;
@@ -719,7 +750,7 @@ replaces the existing task; your saved server and token are kept.
 | Windows  | Task Scheduler task | Runs at the next opportunity, on battery power as well |
 
 The job needs the server and token saved by `login`: it cannot read `--token` or
-variables set only in your shell, such as `TOKI_API_TOKEN`, `CLAUDE_CONFIG_DIR`, or a
+variables set only in your shell, such as `TOKI_API_TOKEN`, `CLAUDE_CONFIG_DIR`, `T3CODE_HOME`, or a
 `COPILOT_OTEL_FILE_EXPORTER_PATH` that names a file outside `~/.copilot/otel`; the job
 then reads that directory while a sync from your terminal reads the file.
 The exception is `XDG_CONFIG_HOME`, which `schedule install` copies into the job so

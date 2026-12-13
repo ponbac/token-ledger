@@ -257,6 +257,13 @@ export const ReportRequest = Schema.Struct({
   billingHints: Schema.optionalKey(
     Schema.Struct({ directory: Schema.NonEmptyString, required: Schema.Boolean }),
   ),
+  /**
+   * T3 Code's home, whose thread lineage attributes delegated worktrees without Git of their own
+   * to the thread that spawned them. Uploads require it to be readable when present.
+   */
+  t3Code: Schema.optionalKey(
+    Schema.Struct({ home: Schema.NonEmptyString, required: Schema.Boolean }),
+  ),
   since: Day,
   until: Day,
   timeZone: Schema.TimeZoneNamed,
